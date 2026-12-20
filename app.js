@@ -111,8 +111,8 @@ function bars(data, { h = 150, color = 'var(--accent)', fmtV = v => fmt(v) } = {
   data.forEach((d, i) => {
     const bh = (d.v / max) * (h - 18), x = 5 + i * bw;
     s += `<rect x="${x + bw * .15}" y="${h - bh}" width="${bw * .7}" height="${bh}" rx="3" fill="${color}"/>`;
-    if (data.length <= 12) s += `<text x="${x + bw / 2}" y="${h - bh - 4}" fill="#8b93a3" font-size="9" text-anchor="middle">${esc(fmtV(d.v))}</text>`;
-    s += `<text x="${x + bw / 2}" y="${h + 13}" fill="#8b93a3" font-size="9" text-anchor="middle">${esc(d.l)}</text>`;
+    if (data.length <= 12) s += `<text x="${x + bw / 2}" y="${h - bh - 4}" fill="currentColor" class="axis" font-size="9" text-anchor="middle">${esc(fmtV(d.v))}</text>`;
+    s += `<text x="${x + bw / 2}" y="${h + 13}" fill="currentColor" class="axis" font-size="9" text-anchor="middle">${esc(d.l)}</text>`;
   });
   return s + '</svg>';
 }
@@ -122,9 +122,9 @@ function line(data, { h = 150, color = 'var(--good)', d = 1 } = {}) {
   const X = i => 10 + i * (w - 20) / (data.length - 1), Y = v => 10 + (h - 20) * (1 - (v - mn) / (mx - mn || 1));
   let s = `<svg class="chart" viewBox="0 0 ${w} ${h + pad}"><polyline fill="none" stroke="${color}" stroke-width="2.5" points="${data.map((p, i) => X(i) + ',' + Y(p.v)).join(' ')}"/>`;
   data.forEach((p, i) => { s += `<circle cx="${X(i)}" cy="${Y(p.v)}" r="3" fill="${color}"/>`; });
-  s += `<text x="4" y="12" fill="#8b93a3" font-size="9">${fmt(mx, d)}</text><text x="4" y="${h - 2}" fill="#8b93a3" font-size="9">${fmt(mn, d)}</text>`;
+  s += `<text x="4" y="12" fill="currentColor" class="axis" font-size="9">${fmt(mx, d)}</text><text x="4" y="${h - 2}" fill="currentColor" class="axis" font-size="9">${fmt(mn, d)}</text>`;
   const step = Math.ceil(data.length / 6);
-  data.forEach((p, i) => { if (i % step === 0 || i === data.length - 1) s += `<text x="${X(i)}" y="${h + 13}" fill="#8b93a3" font-size="9" text-anchor="${i === 0 ? 'start' : i === data.length - 1 ? 'end' : 'middle'}">${esc(p.l)}</text>`; });
+  data.forEach((p, i) => { if (i % step === 0 || i === data.length - 1) s += `<text x="${X(i)}" y="${h + 13}" fill="currentColor" class="axis" font-size="9" text-anchor="${i === 0 ? 'start' : i === data.length - 1 ? 'end' : 'middle'}">${esc(p.l)}</text>`; });
   return s + '</svg>';
 }
 function monthly(items, valFn, months = 6) {
@@ -275,10 +275,10 @@ async function stopTrip() {
 }
 
 // ---------- maps ----------
-const TILE = 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
+const TILE = () => `https://{s}.basemaps.cartocdn.com/${matchMedia('(prefers-color-scheme: light)').matches ? 'rastertiles/voyager' : 'dark_all'}/{z}/{x}/{y}{r}.png`;
 function mkMap(el, opts = {}) {
   const m = L.map(el, { zoomControl: false, attributionControl: true, ...opts });
-  L.tileLayer(TILE, { maxZoom: 19, subdomains: 'abcd', attribution: '© OpenStreetMap © CARTO' }).addTo(m);
+  L.tileLayer(TILE(), { maxZoom: 19, subdomains: 'abcd', attribution: '© OpenStreetMap © CARTO' }).addTo(m);
   return m;
 }
 const spdColor = k => k < 30 ? '#3ecf8e' : k < 60 ? '#a3d95b' : k < 80 ? '#f5b041' : k < 100 ? '#ff8c42' : '#ff4d4d';
@@ -938,10 +938,11 @@ document.addEventListener('click', e => {
 $('#fab').addEventListener('click', () => {
   if (TAB === 'costs') editCost(); else if (TAB === 'more') editRem(); else editFill();
 });
+matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { if (!R.on) render(); });
 $('#vehSel').addEventListener('change', e => { S.activeVeh = e.target.value; save(); render(); });
 
 // ---------- boot ----------
-const VERSION = '1.10';
+const VERSION = '1.11';
 (async () => {
   try { const s = await DB.get('state'); if (s) S = { ...DEFAULT(), ...s, settings: { ...DEFAULT().settings, ...(s.settings || {}) } }; } catch (e) { toast('Storage error: ' + e.message); }
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { }

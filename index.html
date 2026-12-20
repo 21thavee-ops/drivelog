@@ -7,7 +7,9 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
 <meta name="apple-mobile-web-app-title" content="Drivelog">
-<meta name="theme-color" content="#0f1115">
+<meta name="theme-color" content="#0f1115" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f2f3f7" media="(prefers-color-scheme: light)">
+<meta name="color-scheme" content="light dark">
 <title>Drivelog</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
@@ -18,6 +20,13 @@
   --bg:#0f1115;--card:#181b22;--card2:#20242d;--line:#2a2f3a;--text:#eef1f6;--muted:#8b93a3;
   --accent:#3ea6ff;--good:#3ecf8e;--warn:#f5b041;--bad:#ff6b6b;--r:14px;
   --safe-b:env(safe-area-inset-bottom);--safe-t:env(safe-area-inset-top);
+  --nav:#181b22;--toast:#2b3140;--hint:#b9dcff;--mapbg:#1d2129;
+}
+@media (prefers-color-scheme: light){
+  :root{--bg:#f2f3f7;--card:#ffffff;--card2:#eef0f4;--line:#dfe2e8;--text:#14171c;--muted:#6b7280;
+    --accent:#0a84ff;--good:#1fae6b;--warn:#d98a00;--bad:#e5484d;--nav:#ffffff;--toast:#2b3140;--hint:#0a4d8c;--mapbg:#e8eaee}
+  .btn-p,.fab{color:#fff}.btn-g{color:#fff}.btn-d{color:#fff}
+  .card{box-shadow:0 1px 2px rgba(0,0,0,.05)}
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;background:var(--bg);color:var(--text);font:16px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,sans-serif;height:100%;overflow:hidden;overscroll-behavior:none}
@@ -28,7 +37,7 @@ header{flex:none;z-index:20;background:var(--bg);padding:calc(var(--safe-t) + 10
 header h1{font-size:22px;margin:0;flex:1}
 header select{max-width:45%}
 main{padding:14px 14px 96px;max-width:720px;margin:0 auto}
-nav{flex:none;z-index:30;display:flex;background:#181b22;border-top:1px solid var(--line);padding-bottom:max(calc(var(--safe-b) - 10px), 6px)}
+nav{flex:none;z-index:30;display:flex;background:var(--nav);border-top:1px solid var(--line);padding-bottom:max(calc(var(--safe-b) - 10px), 6px)}
 nav button{flex:1;background:none;border:0;color:var(--muted);padding:8px 0 8px;font-size:11px;display:flex;flex-direction:column;align-items:center;gap:2px}
 nav button svg{width:24px;height:24px}
 nav button.on{color:var(--accent)}
@@ -75,21 +84,21 @@ dialog::backdrop{background:rgba(0,0,0,.6)}
 .sheet h3{margin:0 0 6px;font-size:19px;display:flex;align-items:center}
 .sheet h3 span{flex:1}
 .x{background:none;font-size:22px;padding:2px 8px;color:var(--muted)}
-.map{height:300px;border-radius:12px;overflow:hidden;background:#1d2129}
+.map{height:300px;border-radius:12px;overflow:hidden;background:var(--mapbg)}
 .bigmap{height:52vh}
 .live{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin:10px 0}
 .live .stat .v{font-size:26px}
 .speedo{font-size:64px;font-weight:800;text-align:center;line-height:1}
 .speedo small{font-size:18px;color:var(--muted);font-weight:500}
-.chart{width:100%;height:auto;display:block}
+.chart{width:100%;height:auto;display:block;color:var(--muted)}
 .rec{display:inline-block;width:10px;height:10px;border-radius:5px;background:var(--bad);margin-right:6px;animation:bl 1s infinite}
 @keyframes bl{50%{opacity:.25}}
 .badge{display:flex;align-items:center;gap:10px;background:var(--card2);border-radius:12px;padding:10px}
 .badge .ic{font-size:26px}
 .badge.off{opacity:.35;filter:grayscale(1)}
-.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(140px + var(--safe-b));background:#2b3140;color:#fff;padding:10px 16px;border-radius:12px;z-index:100;font-size:14px;max-width:90%}
-.hint{background:rgba(62,166,255,.1);border:1px solid rgba(62,166,255,.3);border-radius:12px;padding:10px 12px;font-size:13px;color:#b9dcff;margin-bottom:12px}
-.leaflet-container{background:#1d2129}
+.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(140px + var(--safe-b));background:var(--toast);color:#fff;padding:10px 16px;border-radius:12px;z-index:100;font-size:14px;max-width:90%}
+.hint{background:rgba(62,166,255,.1);border:1px solid rgba(62,166,255,.3);border-radius:12px;padding:10px 12px;font-size:13px;color:var(--hint);margin-bottom:12px}
+.leaflet-container{background:var(--mapbg)}
 a{color:var(--accent)}
 .atts{display:flex;flex-direction:column;gap:8px}
 .att{display:flex;align-items:center;gap:8px;background:var(--card2);border-radius:10px;padding:6px}
@@ -109,6 +118,7 @@ a{color:var(--accent)}
 .chip{padding:7px 11px;border-radius:99px;font-size:14px;font-weight:500;background:var(--card2);border:1px solid var(--line)}
 .chip small{color:var(--muted);margin-left:4px}
 .chip.on{border-color:var(--accent);color:var(--accent)}
+[data-act=showQR]{border:1px solid var(--line)}
 </style>
 </head>
 <body>
