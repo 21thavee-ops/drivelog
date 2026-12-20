@@ -1,0 +1,720 @@
+'use strict';
+/* Drivelog: personal fuel, cost and trip tracker. All data stays on this device (IndexedDB). */
+
+// ---------- storage ----------
+const DB = (() => {
+  let dbp;
+  function open() {
+    if (!dbp) dbp = new Promise((res, rej) => {
+      const r = indexedDB.open('drivelog', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('kv');
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+    return dbp;
+  }
+  async function tx(mode, fn) {
+    const db = await open();
+    return new Promise((res, rej) => {
+      const t = db.transaction('kv', mode);
+      const req = fn(t.objectStore('kv'));
+      t.oncomplete = () => res(req && req.result);
+      t.onerror = () => rej(t.error);
+    });
+  }
+  return {
+    get: k => tx('readonly', s => s.get(k)),
+    set: (k, v) => tx('readwrite', s => s.put(v, k)),
+    del: k => tx('readwrite', s => s.delete(k)),
+  };
+})();
+
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const DEFAULT = () => ({
+  v: 1,
+  vehicles: [{ id: 'v1', name: 'Toyota Vitz', tank: 42 }],
+  activeVeh: 'v1',
+  fills: [], costs: [], reminders: [], trips: [],
+  settings: { currency: 'LKR', name: '' },
+});
+let S = DEFAULT();
+let saveTimer;
+function save() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => DB.set('state', S).catch(e => toast('Save failed: ' + e.message)), 150);
+}
+
+// ---------- helpers ----------
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const num = v => { const n = parseFloat(String(v ?? '').replace(/,/g, '')); return isFinite(n) ? n : null; };
+const fmt = (n, d = 0) => n == null || !isFinite(n) ? '–' : Number(n).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+const money = (n, d = 0) => n == null ? '–' : (S.settings.currency + ' ' + fmt(n, d));
+const today = () => new Date().toISOString().slice(0, 10);
+const dstr = d => { if (!d) return ''; const x = new Date(d); return isNaN(x) ? d : x.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }); };
+const dtstr = t => new Date(t).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+const dur = ms => { const m = Math.round(ms / 60000); const h = Math.floor(m / 60); return h ? `${h}h ${m % 60}m` : `${m}m`; };
+const veh = () => S.vehicles.find(v => v.id === S.activeVeh) || S.vehicles[0];
+const fillsV = () => S.fills.filter(f => f.veh === veh().id).sort((a, b) => a.odo - b.odo || a.date.localeCompare(b.date));
+const costsV = () => S.costs.filter(c => c.veh === veh().id).sort((a, b) => b.date.localeCompare(a.date));
+const tripsV = () => S.trips.filter(t => t.veh === veh().id).sort((a, b) => b.start - a.start);
+function toast(msg, ms = 2500) {
+  const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg;
+  document.body.appendChild(t); setTimeout(() => t.remove(), ms);
+}
+const COST_CATS = ['Service', 'Repair', 'Tyres', 'Insurance', 'Revenue licence', 'Emission test', 'Parking', 'Highway toll', 'Car wash', 'Accessories', 'Leasing / loan', 'Other'];
+
+// ---------- fuel economy ----------
+function econ(fills) {
+  // full-tank method: km/L between consecutive full fills, all fuel in between counted
+  const out = new Map();
+  let lastFull = null, litres = 0, broken = false;
+  for (const f of fills) {
+    litres += f.litres || 0;
+    if (f.missed) broken = true;
+    if (f.full) {
+      if (lastFull && !broken && litres > 0 && f.odo > lastFull.odo) {
+        const dist = f.odo - lastFull.odo;
+        out.set(f.id, { kmpl: dist / litres, dist, litres });
+      }
+      lastFull = f; litres = 0; broken = false;
+    }
+  }
+  return out;
+}
+function fuelStats() {
+  const fs = fillsV(); const e = econ(fs);
+  const vals = [...e.values()];
+  const totDist = vals.reduce((a, b) => a + b.dist, 0), totL = vals.reduce((a, b) => a + b.litres, 0);
+  const spend = fs.reduce((a, f) => a + (f.total || 0), 0);
+  const firstOdo = fs.length ? fs[0].odo : null, lastOdo = fs.length ? fs[fs.length - 1].odo : null;
+  const spendAfterFirst = fs.slice(1).reduce((a, f) => a + (f.total || 0), 0);
+  const costKm = lastOdo > firstOdo ? spendAfterFirst / (lastOdo - firstOdo) : null;
+  const kms = vals.map(v => v.kmpl);
+  const lastP = [...fs].reverse().find(f => f.litres && f.total);
+  return {
+    fs, e, avg: totL ? totDist / totL : null, best: kms.length ? Math.max(...kms) : null, worst: kms.length ? Math.min(...kms) : null,
+    last: vals.length ? vals[vals.length - 1].kmpl : null, spend, costKm, lastOdo, litres: fs.reduce((a, f) => a + (f.litres || 0), 0),
+    lastPrice: lastP ? lastP.total / lastP.litres : null,
+  };
+}
+function currentOdo() {
+  const a = fillsV().map(f => f.odo), b = costsV().map(c => c.odo || 0);
+  return Math.max(0, ...a, ...b, veh().odo || 0);
+}
+
+// ---------- charts (SVG) ----------
+function bars(data, { h = 150, color = 'var(--accent)', fmtV = v => fmt(v) } = {}) {
+  if (!data.length) return '<div class="empty">No data yet</div>';
+  const w = 340, pad = 18, max = Math.max(...data.map(d => d.v), 1), bw = (w - 10) / data.length;
+  let s = `<svg class="chart" viewBox="0 0 ${w} ${h + pad}">`;
+  data.forEach((d, i) => {
+    const bh = (d.v / max) * (h - 18), x = 5 + i * bw;
+    s += `<rect x="${x + bw * .15}" y="${h - bh}" width="${bw * .7}" height="${bh}" rx="3" fill="${color}"/>`;
+    if (data.length <= 12) s += `<text x="${x + bw / 2}" y="${h - bh - 4}" fill="#8b93a3" font-size="9" text-anchor="middle">${esc(fmtV(d.v))}</text>`;
+    s += `<text x="${x + bw / 2}" y="${h + 13}" fill="#8b93a3" font-size="9" text-anchor="middle">${esc(d.l)}</text>`;
+  });
+  return s + '</svg>';
+}
+function line(data, { h = 150, color = 'var(--good)', d = 1 } = {}) {
+  if (data.length < 2) return '<div class="empty">Needs at least 2 full-tank fill-ups</div>';
+  const w = 340, pad = 18, vs = data.map(p => p.v), mn = Math.min(...vs) * .95, mx = Math.max(...vs) * 1.05;
+  const X = i => 10 + i * (w - 20) / (data.length - 1), Y = v => 10 + (h - 20) * (1 - (v - mn) / (mx - mn || 1));
+  let s = `<svg class="chart" viewBox="0 0 ${w} ${h + pad}"><polyline fill="none" stroke="${color}" stroke-width="2.5" points="${data.map((p, i) => X(i) + ',' + Y(p.v)).join(' ')}"/>`;
+  data.forEach((p, i) => { s += `<circle cx="${X(i)}" cy="${Y(p.v)}" r="3" fill="${color}"/>`; });
+  s += `<text x="4" y="12" fill="#8b93a3" font-size="9">${fmt(mx, d)}</text><text x="4" y="${h - 2}" fill="#8b93a3" font-size="9">${fmt(mn, d)}</text>`;
+  const step = Math.ceil(data.length / 6);
+  data.forEach((p, i) => { if (i % step === 0 || i === data.length - 1) s += `<text x="${X(i)}" y="${h + 13}" fill="#8b93a3" font-size="9" text-anchor="${i === 0 ? 'start' : i === data.length - 1 ? 'end' : 'middle'}">${esc(p.l)}</text>`; });
+  return s + '</svg>';
+}
+function monthly(items, valFn, months = 6) {
+  const now = new Date(), out = [];
+  for (let i = months - 1; i >= 0; i--) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1), key = d.toISOString().slice(0, 7);
+    out.push({ key, l: d.toLocaleDateString('en-GB', { month: 'short' }), v: 0 });
+  }
+  for (const it of items) { const m = out.find(o => o.key === it.date.slice(0, 7)); if (m) m.v += valFn(it) || 0; }
+  return out;
+}
+
+// ---------- reminders ----------
+function remStatus(r) {
+  const odo = currentOdo();
+  let dueIn = null, label = [];
+  if (r.dueDate) {
+    const days = Math.round((new Date(r.dueDate) - new Date(today())) / 864e5);
+    label.push(days < 0 ? `${-days} days overdue` : days === 0 ? 'due today' : `in ${days} days`);
+    dueIn = days <= 0 ? 'bad' : days <= 14 ? 'warn' : 'good';
+  }
+  if (r.dueOdo) {
+    const km = r.dueOdo - odo;
+    label.push(km < 0 ? `${fmt(-km)} km overdue` : `in ${fmt(km)} km`);
+    const st = km <= 0 ? 'bad' : km <= 500 ? 'warn' : 'good';
+    if (!dueIn || ['good', 'warn', 'bad'].indexOf(st) > ['good', 'warn', 'bad'].indexOf(dueIn)) dueIn = st;
+  }
+  return { cls: dueIn || 'good', text: label.join(' · ') || 'no due date' };
+}
+function icsFor(r) {
+  const d = (r.dueDate || today()).replace(/-/g, '');
+  const body = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Drivelog//EN', 'BEGIN:VEVENT', `UID:${r.id}@drivelog`,
+    `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}Z`, `DTSTART;VALUE=DATE:${d}`,
+    `SUMMARY:${veh().name}: ${r.title}`.replace(/[,;]/g, ' '), 'BEGIN:VALARM', 'TRIGGER:-P3D', 'ACTION:DISPLAY', 'DESCRIPTION:Reminder', 'END:VALARM', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+  download(new Blob([body], { type: 'text/calendar' }), 'reminder.ics');
+}
+
+// ---------- trips: records & badges ----------
+function tripRecords(trips) {
+  if (!trips.length) return null;
+  const by = f => trips.reduce((a, b) => f(b) > f(a) ? b : a);
+  const totKm = trips.reduce((a, t) => a + t.dist, 0) / 1000, totMs = trips.reduce((a, t) => a + t.dur, 0);
+  const movMs = trips.reduce((a, t) => a + (t.moving || 0), 0);
+  return {
+    top: by(t => t.max), longest: by(t => t.dist), longestT: by(t => t.dur), totKm, totMs, count: trips.length,
+    avg: movMs ? totKm / (movMs / 36e5) : null,
+  };
+}
+function badges(trips) {
+  const r = tripRecords(trips) || { totKm: 0, totMs: 0, count: 0 };
+  const hr = t => new Date(t.start).getHours();
+  const weekAgo = Date.now() - 7 * 864e5;
+  return [
+    ['🚗', 'First drive', 'Record your first trip', r.count >= 1],
+    ['🛣️', 'Road tripper', 'One trip over 100 km', trips.some(t => t.dist >= 100000)],
+    ['🗺️', 'Long hauler', 'One trip over 250 km', trips.some(t => t.dist >= 250000)],
+    ['⏱️', 'Marathon', 'One trip over 3 hours', trips.some(t => t.dur >= 3 * 36e5)],
+    ['💯', 'Ton up', '100 km/h top speed', trips.some(t => t.max >= 100)],
+    ['🧭', '1,000 km club', '1,000 km recorded', r.totKm >= 1000],
+    ['🌍', '5,000 km club', '5,000 km recorded', r.totKm >= 5000],
+    ['🕐', '24 hours', '24 hours behind the wheel', r.totMs >= 24 * 36e5],
+    ['🦉', 'Night owl', 'Start a trip between midnight and 4 am', trips.some(t => hr(t) < 4)],
+    ['🌅', 'Early bird', 'Start a trip between 4 and 6 am', trips.some(t => hr(t) >= 4 && hr(t) < 6)],
+    ['🔥', 'Busy week', '7 trips in 7 days', trips.filter(t => t.start > weekAgo).length >= 7],
+    ['🏁', 'Half century', '50 trips recorded', r.count >= 50],
+  ];
+}
+
+// ---------- trip recorder ----------
+const R = { on: false, trip: null, watch: null, wake: null, timer: null, lastSave: 0, map: null, poly: null, marker: null, cur: 0 };
+const hav = (a, b) => {
+  const R6 = 6371000, toR = x => x * Math.PI / 180;
+  const dLa = toR(b[0] - a[0]), dLo = toR(b[1] - a[1]);
+  const h = Math.sin(dLa / 2) ** 2 + Math.cos(toR(a[0])) * Math.cos(toR(b[0])) * Math.sin(dLo / 2) ** 2;
+  return 2 * R6 * Math.asin(Math.sqrt(h));
+};
+async function wakeOn() {
+  try { if ('wakeLock' in navigator) { R.wake = await navigator.wakeLock.request('screen'); } } catch (e) { /* not available */ }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && R.on) { wakeOn(); if (R.trip) R.trip.gaps = (R.trip.gaps || 0) + 1; }
+});
+function startTrip(resume) {
+  if (!('geolocation' in navigator)) return toast('Location is not available');
+  if (!resume) R.trip = { id: uid(), veh: veh().id, start: Date.now(), pts: [], dist: 0, max: 0, moving: 0, spd: [] };
+  R.on = true; wakeOn();
+  R.watch = navigator.geolocation.watchPosition(onPos, err => {
+    toast(err.code === 1 ? 'Allow location for Drivelog in Settings > Privacy > Location Services' : 'GPS: ' + err.message, 4000);
+  }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+  R.timer = setInterval(updateLive, 1000);
+  render();
+}
+function onPos(p) {
+  const t = R.trip; if (!t) return;
+  const c = p.coords, now = p.timestamp || Date.now();
+  if (c.accuracy > 40) return; // too inaccurate
+  const pt = [+c.latitude.toFixed(6), +c.longitude.toFixed(6), now];
+  const prev = t.pts[t.pts.length - 1];
+  let kmh = c.speed != null && c.speed >= 0 ? c.speed * 3.6 : null;
+  if (prev) {
+    const d = hav(prev, pt), dt = (now - prev[2]) / 1000;
+    if (dt <= 0) return;
+    const derived = d / dt * 3.6;
+    if (derived > 260) return; // GPS jump
+    if (kmh == null) kmh = derived;
+    if (d < 4 && kmh < 3) { R.cur = 0; return; } // standing still, ignore jitter
+    if (dt < 120) { t.dist += d; if (kmh > 5) t.moving += dt * 1000; }
+  }
+  t.spd.push(kmh || 0); if (t.spd.length > 3) t.spd.shift();
+  const smooth = [...t.spd].sort((a, b) => a - b)[Math.floor(t.spd.length / 2)];
+  R.cur = kmh || 0;
+  if (t.spd.length >= 3 && smooth > t.max) t.max = smooth;
+  pt.push(Math.round(kmh || 0));
+  t.pts.push(pt);
+  if (R.poly) { R.poly.addLatLng([pt[0], pt[1]]); R.marker.setLatLng([pt[0], pt[1]]); R.map.panTo([pt[0], pt[1]], { animate: false }); }
+  if (now - R.lastSave > 10000) { R.lastSave = now; DB.set('recTrip', t); }
+}
+function updateLive() {
+  const t = R.trip; if (!t || !$('#lv-spd')) return;
+  $('#lv-spd').textContent = fmt(R.cur);
+  $('#lv-dist').textContent = fmt(t.dist / 1000, 1);
+  $('#lv-time').textContent = dur(Date.now() - t.start);
+  $('#lv-max').textContent = fmt(t.max);
+  $('#lv-avg').textContent = t.moving ? fmt(t.dist / 1000 / (t.moving / 36e5)) : '–';
+  $('#lv-pts').textContent = t.pts.length;
+}
+async function stopTrip() {
+  const t = R.trip; R.on = false;
+  if (R.watch != null) navigator.geolocation.clearWatch(R.watch);
+  clearInterval(R.timer); R.watch = null;
+  try { R.wake && R.wake.release(); } catch (e) { }
+  R.map = R.poly = null;
+  await DB.del('recTrip');
+  R.trip = null;
+  if (!t || t.pts.length < 2 || t.dist < 100) { toast('Trip too short, not saved'); render(); return; }
+  const end = t.pts[t.pts.length - 1][2];
+  const meta = { id: t.id, veh: t.veh, start: t.start, end, dur: end - t.start, dist: t.dist, max: t.max, moving: Math.min(t.moving, end - t.start), n: t.pts.length, name: '' };
+  const before = tripRecords(tripsV());
+  await DB.set('trip:' + t.id, t.pts);
+  S.trips.push(meta); save();
+  const msgs = [];
+  if (before) { if (meta.max > before.top.max) msgs.push('New top speed!'); if (meta.dist > before.longest.dist) msgs.push('New longest trip!'); }
+  toast('Trip saved. ' + msgs.join(' '), 4000);
+  render();
+  showTrip(meta.id);
+}
+
+// ---------- maps ----------
+const TILE = 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
+function mkMap(el, opts = {}) {
+  const m = L.map(el, { zoomControl: false, attributionControl: true, ...opts });
+  L.tileLayer(TILE, { maxZoom: 19, subdomains: 'abcd', attribution: '© OpenStreetMap © CARTO' }).addTo(m);
+  return m;
+}
+const spdColor = k => k < 30 ? '#3ecf8e' : k < 60 ? '#a3d95b' : k < 80 ? '#f5b041' : k < 100 ? '#ff8c42' : '#ff4d4d';
+function drawRoute(m, pts) {
+  if (!pts || pts.length < 2) return;
+  for (let i = 1; i < pts.length; i++) {
+    L.polyline([[pts[i - 1][0], pts[i - 1][1]], [pts[i][0], pts[i][1]]], { color: spdColor(pts[i][3] || 0), weight: 5, opacity: .95 }).addTo(m);
+  }
+  L.circleMarker([pts[0][0], pts[0][1]], { radius: 6, color: '#fff', fillColor: '#3ecf8e', fillOpacity: 1 }).addTo(m);
+  const e = pts[pts.length - 1];
+  L.circleMarker([e[0], e[1]], { radius: 6, color: '#fff', fillColor: '#ff6b6b', fillOpacity: 1 }).addTo(m);
+  m.fitBounds(L.latLngBounds(pts.map(p => [p[0], p[1]])), { padding: [24, 24] });
+}
+
+// ---------- views ----------
+let TAB = 'home', SUB = {};
+function render() {
+  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === TAB));
+  $('#vehSel').innerHTML = S.vehicles.map(v => `<option value="${esc(v.id)}"${v.id === veh().id ? ' selected' : ''}>${esc(v.name)}</option>`).join('');
+  $('#fab').style.display = ['fuel', 'costs', 'home'].includes(TAB) || (TAB === 'more' && SUB.more === 'rem') ? '' : 'none';
+  const V = { home: vHome, fuel: vFuel, trips: vTrips, costs: vCosts, more: vMore }[TAB];
+  $('#title').textContent = { home: 'Drivelog', fuel: 'Fuel', trips: 'Trips', costs: 'Costs', more: 'More' }[TAB];
+  $('#view').innerHTML = V();
+  if (TAB === 'trips' && R.on) mountLiveMap();
+}
+function vHome() {
+  const st = fuelStats(), cs = costsV(), rems = S.reminders.filter(r => r.veh === veh().id && !r.done);
+  const due = rems.map(r => ({ r, s: remStatus(r) })).filter(x => x.s.cls !== 'good');
+  const yr = new Date().getFullYear() + '';
+  const yrFuel = st.fs.filter(f => f.date.startsWith(yr)).reduce((a, f) => a + (f.total || 0), 0);
+  const yrCost = cs.filter(c => c.date.startsWith(yr)).reduce((a, c) => a + (c.amount || 0), 0);
+  const rec = tripRecords(tripsV());
+  const mon = monthly(st.fs, f => f.total).map((m, i) => ({ ...m, v: m.v + monthly(cs, c => c.amount)[i].v }));
+  return `
+  ${R.on ? `<div class="hint"><span class="rec"></span>Recording a trip. <a href="#" data-act="tab" data-v="trips">Open</a></div>` : ''}
+  ${due.length ? `<div class="card"><h2>Due soon</h2>${due.map(x => `<div class="row"><div class="main"><div class="t">${esc(x.r.title)}</div><div class="sub">${esc(x.s.text)}</div></div><span class="pill ${x.s.cls}">${x.s.cls === 'bad' ? 'Overdue' : 'Soon'}</span></div>`).join('')}</div>` : ''}
+  <div class="card"><h2>Fuel economy</h2><div class="grid">
+    <div class="stat"><div class="v">${fmt(st.avg, 1)}</div><div class="l">avg km/L</div></div>
+    <div class="stat"><div class="v">${fmt(st.last, 1)}</div><div class="l">last km/L</div></div>
+    <div class="stat"><div class="v">${st.costKm ? fmt(st.costKm, 1) : '–'}</div><div class="l">${esc(S.settings.currency)} per km (fuel)</div></div>
+    <div class="stat"><div class="v">${fmt(st.lastOdo)}</div><div class="l">odometer km</div></div>
+  </div></div>
+  <div class="card"><h2>${yr} spending</h2><div class="grid">
+    <div class="stat"><div class="v">${fmt(yrFuel)}</div><div class="l">fuel, ${esc(S.settings.currency)}</div></div>
+    <div class="stat"><div class="v">${fmt(yrCost)}</div><div class="l">other costs, ${esc(S.settings.currency)}</div></div>
+  </div><div style="margin-top:12px">${bars(mon, { fmtV: v => v >= 1000 ? fmt(v / 1000) + 'k' : fmt(v) })}</div></div>
+  ${rec ? `<div class="card"><h2>Driving records</h2><div class="grid">
+    <div class="stat"><div class="v">${fmt(rec.top.max)}</div><div class="l">top speed km/h</div></div>
+    <div class="stat"><div class="v">${fmt(rec.longest.dist / 1000, 1)}</div><div class="l">longest trip km</div></div>
+  </div></div>` : ''}
+  ${!st.fs.length ? `<div class="card"><div class="empty">Tap + to log your first fill-up, or import your Fuelio backup from More.</div></div>` : ''}`;
+}
+function vFuel() {
+  const st = fuelStats();
+  const list = [...st.fs].reverse();
+  const eco = st.fs.filter(f => st.e.has(f.id)).slice(-20).map(f => ({ l: f.date.slice(5).replace('-', '/'), v: st.e.get(f.id).kmpl }));
+  const price = st.fs.filter(f => f.litres && f.total).slice(-20).map(f => ({ l: f.date.slice(5).replace('-', '/'), v: f.total / f.litres }));
+  return `
+  <div class="card"><div class="grid3">
+    <div class="stat"><div class="v">${fmt(st.avg, 1)}</div><div class="l">avg km/L</div></div>
+    <div class="stat"><div class="v">${fmt(st.best, 1)}</div><div class="l">best</div></div>
+    <div class="stat"><div class="v">${fmt(st.worst, 1)}</div><div class="l">worst</div></div>
+    <div class="stat"><div class="v">${fmt(st.litres)}</div><div class="l">litres total</div></div>
+    <div class="stat"><div class="v">${st.spend >= 1e5 ? fmt(st.spend / 1000) + 'k' : fmt(st.spend)}</div><div class="l">spent</div></div>
+    <div class="stat"><div class="v">${fmt(st.lastPrice)}</div><div class="l">last price/L</div></div>
+  </div></div>
+  <div class="card"><h2>km/L trend</h2>${line(eco)}</div>
+  <div class="card"><h2>Price per litre</h2>${line(price, { color: 'var(--warn)', d: 0 })}</div>
+  <div class="card"><h2>Fill-ups</h2>${list.length ? list.map(f => {
+    const e = st.e.get(f.id);
+    return `<div class="row" data-act="editFill" data-id="${esc(f.id)}"><div class="main"><div class="t">${dstr(f.date)}</div><div class="sub">${fmt(f.odo)} km · ${fmt(f.litres, 2)} L${f.full ? '' : ' · partial'}${f.missed ? ' · missed before' : ''}${f.station ? ' · ' + esc(f.station) : ''}</div></div><div class="amt">${money(f.total)}<small>${e ? fmt(e.kmpl, 1) + ' km/L' : '&nbsp;'}</small></div></div>`;
+  }).join('') : '<div class="empty">No fill-ups yet</div>'}</div>`;
+}
+function vCosts() {
+  const cs = costsV();
+  const byCat = {}; cs.forEach(c => byCat[c.cat] = (byCat[c.cat] || 0) + (c.amount || 0));
+  const cats = Object.entries(byCat).sort((a, b) => b[1] - a[1]);
+  const tot = cats.reduce((a, b) => a + b[1], 0);
+  return `
+  <div class="card"><h2>By category</h2>${cats.length ? cats.map(([k, v]) => `<div class="row"><div class="main"><div class="t">${esc(k)}</div><div style="height:6px;background:var(--card2);border-radius:3px;margin-top:6px"><div style="height:6px;border-radius:3px;background:var(--accent);width:${(v / tot * 100).toFixed(1)}%"></div></div></div><div class="amt">${money(v)}</div></div>`).join('') : '<div class="empty">No costs yet. Tap + to add a service, repair, insurance or anything else.</div>'}</div>
+  <div class="card"><h2>Monthly (last 12)</h2>${bars(monthly(cs, c => c.amount, 12), { color: 'var(--warn)', fmtV: v => v >= 1000 ? fmt(v / 1000) + 'k' : fmt(v) })}</div>
+  ${cs.length ? `<div class="card"><h2>All costs</h2>${cs.map(c => `<div class="row" data-act="editCost" data-id="${esc(c.id)}"><div class="main"><div class="t">${esc(c.title || c.cat)}</div><div class="sub">${dstr(c.date)} · ${esc(c.cat)}${c.odo ? ' · ' + fmt(c.odo) + ' km' : ''}</div></div><div class="amt">${money(c.amount)}</div></div>`).join('')}</div>` : ''}`;
+}
+function vTrips() {
+  if (R.on) {
+    return `<div class="card"><div class="speedo"><span id="lv-spd">0</span> <small>km/h</small></div>
+      <div class="live">
+        <div class="stat"><div class="v" id="lv-dist">0</div><div class="l">km</div></div>
+        <div class="stat"><div class="v" id="lv-time">0m</div><div class="l">time</div></div>
+        <div class="stat"><div class="v" id="lv-max">0</div><div class="l">top km/h</div></div>
+      </div>
+      <div class="map bigmap" id="livemap"></div>
+      <p class="small muted">Avg moving <span id="lv-avg">–</span> km/h · <span id="lv-pts">0</span> GPS points. Keep Drivelog open on screen; recording pauses if you switch apps or lock the phone.</p>
+      <button class="btn-d btn-w" data-act="stopTrip">Stop and save trip</button></div>`;
+  }
+  const ts = tripsV(), rec = tripRecords(ts), seg = SUB.trips || 'list';
+  let body = '';
+  if (seg === 'list') {
+    body = ts.length ? `<div class="card">${ts.map(t => `<div class="row" data-act="showTrip" data-id="${esc(t.id)}"><div class="main"><div class="t">${esc(t.name || dtstr(t.start))}</div><div class="sub">${t.name ? dtstr(t.start) + ' · ' : ''}${dur(t.dur)} · top ${fmt(t.max)} km/h</div></div><div class="amt">${fmt(t.dist / 1000, 1)} km</div></div>`).join('')}</div>`
+      : '<div class="card"><div class="empty">No trips yet. Mount your phone, plug it in, and tap Start trip.</div></div>';
+  } else if (seg === 'records') {
+    body = rec ? `<div class="card"><h2>Personal bests</h2>
+      <div class="row" data-act="showTrip" data-id="${esc(rec.top.id)}"><div class="main"><div class="t">Top speed</div><div class="sub">${dtstr(rec.top.start)}</div></div><div class="amt">${fmt(rec.top.max)} km/h</div></div>
+      <div class="row" data-act="showTrip" data-id="${esc(rec.longest.id)}"><div class="main"><div class="t">Longest distance</div><div class="sub">${dtstr(rec.longest.start)}</div></div><div class="amt">${fmt(rec.longest.dist / 1000, 1)} km</div></div>
+      <div class="row" data-act="showTrip" data-id="${esc(rec.longestT.id)}"><div class="main"><div class="t">Longest drive</div><div class="sub">${dtstr(rec.longestT.start)}</div></div><div class="amt">${dur(rec.longestT.dur)}</div></div></div>
+      <div class="card"><h2>All time</h2><div class="grid">
+        <div class="stat"><div class="v">${fmt(rec.totKm)}</div><div class="l">km driven</div></div>
+        <div class="stat"><div class="v">${fmt(rec.totMs / 36e5, 1)}</div><div class="l">hours driving</div></div>
+        <div class="stat"><div class="v">${rec.count}</div><div class="l">trips</div></div>
+        <div class="stat"><div class="v">${fmt(rec.avg)}</div><div class="l">avg moving km/h</div></div>
+      </div></div>
+      <div class="card"><h2>Weekly km</h2>${bars(weekly(ts))}</div>` : '<div class="card"><div class="empty">Records appear after your first trip.</div></div>';
+  } else {
+    body = `<div class="card"><h2>Badges</h2><div class="grid">${badges(ts).map(([ic, t, d, on]) => `<div class="badge${on ? '' : ' off'}"><div class="ic">${ic}</div><div><div class="t" style="font-weight:600">${esc(t)}</div><div class="small muted">${esc(d)}</div></div></div>`).join('')}</div></div>`;
+  }
+  return `<button class="btn-g btn-w" data-act="startTrip" style="margin-bottom:12px;padding:15px;font-size:17px">● Start trip</button>
+    <div class="seg">${[['list', 'Trips'], ['records', 'Records'], ['badges', 'Badges']].map(([k, l]) => `<button data-act="sub" data-k="trips" data-v="${k}" class="${seg === k ? 'on' : ''}">${l}</button>`).join('')}</div>${body}`;
+}
+function weekly(ts) {
+  const out = [], now = new Date(); now.setHours(0, 0, 0, 0);
+  const monday = new Date(now); monday.setDate(now.getDate() - ((now.getDay() + 6) % 7));
+  for (let i = 7; i >= 0; i--) { const s = new Date(monday); s.setDate(monday.getDate() - 7 * i); out.push({ s: +s, e: +s + 7 * 864e5, l: s.getDate() + '/' + (s.getMonth() + 1), v: 0 }); }
+  ts.forEach(t => { const w = out.find(o => t.start >= o.s && t.start < o.e); if (w) w.v += t.dist / 1000; });
+  return out;
+}
+function mountLiveMap() {
+  const el = $('#livemap'); if (!el || !window.L) return;
+  R.map = mkMap(el); const pts = R.trip.pts.map(p => [p[0], p[1]]);
+  R.poly = L.polyline(pts, { color: '#3ea6ff', weight: 5 }).addTo(R.map);
+  const last = pts[pts.length - 1] || [6.9271, 79.8612];
+  R.marker = L.circleMarker(last, { radius: 8, color: '#fff', fillColor: '#3ea6ff', fillOpacity: 1 }).addTo(R.map);
+  R.map.setView(last, 16);
+  updateLive();
+}
+function vMore() {
+  const seg = SUB.more || 'rem';
+  let body = '';
+  if (seg === 'rem') {
+    const rs = S.reminders.filter(r => r.veh === veh().id).sort((a, b) => (a.done - b.done));
+    body = `<div class="card"><h2>Reminders</h2>${rs.length ? rs.map(r => { const s = remStatus(r); return `<div class="row" data-act="editRem" data-id="${esc(r.id)}"><div class="main"><div class="t" style="${r.done ? 'text-decoration:line-through;color:var(--muted)' : ''}">${esc(r.title)}</div><div class="sub">${r.dueDate ? dstr(r.dueDate) : ''}${r.dueDate && r.dueOdo ? ' or ' : ''}${r.dueOdo ? fmt(r.dueOdo) + ' km' : ''}${r.everyMonths || r.everyKm ? ' · repeats' : ''}</div></div>${r.done ? '<span class="pill">Done</span>' : `<span class="pill ${s.cls}">${esc(s.text)}</span>`}</div>`; }).join('') : '<div class="empty">No reminders. Tap + for oil change, revenue licence, insurance renewal…</div>'}</div>`;
+  } else if (seg === 'veh') {
+    body = `<div class="card"><h2>Vehicles</h2>${S.vehicles.map(v => `<div class="row" data-act="editVeh" data-id="${esc(v.id)}"><div class="main"><div class="t">${esc(v.name)}</div><div class="sub">${v.plate ? esc(v.plate) + ' · ' : ''}tank ${fmt(v.tank)} L</div></div>${v.id === veh().id ? '<span class="pill good">Active</span>' : ''}</div>`).join('')}
+      <button class="btn-w" data-act="editVeh" style="margin-top:10px">Add vehicle</button></div>
+      <div class="card"><h2>Settings</h2><label>Currency</label><input id="setCur" value="${esc(S.settings.currency)}"><button class="btn-w" data-act="saveSettings" style="margin-top:10px">Save</button></div>`;
+  } else {
+    body = `<div class="card"><h2>Backup</h2><p class="small muted">Everything is stored only on this iPhone. Export a backup to Files or iCloud Drive now and then.</p>
+      <div class="btns"><button class="btn-p" data-act="exportJson">Export backup</button><button data-act="importJson">Restore backup</button></div></div>
+      <div class="card"><h2>Import from Fuelio</h2><p class="small muted">In Fuelio: Settings › Backup › Export to CSV, save the file to Files, then pick it here. Fill-ups and costs go into the active vehicle.</p>
+      <button class="btn-w" data-act="importFuelio">Import Fuelio CSV</button></div>
+      <div class="card"><h2>Export CSV</h2><div class="btns"><button data-act="exportCsv" data-v="fills">Fill-ups CSV</button><button data-act="exportCsv" data-v="costs">Costs CSV</button><button data-act="exportCsv" data-v="trips">Trips CSV</button></div></div>
+      <div class="card"><h2>About</h2><p class="small muted">Drivelog ${VERSION}. Maps © OpenStreetMap contributors, © CARTO. ${navigator.standalone ? 'Running from the Home Screen.' : 'Tip: in Safari tap Share › Add to Home Screen.'}</p>
+      <button class="btn-d" data-act="wipe">Erase all data</button></div>`;
+  }
+  return `<div class="seg">${[['rem', 'Reminders'], ['veh', 'Vehicles'], ['data', 'Data']].map(([k, l]) => `<button data-act="sub" data-k="more" data-v="${k}" class="${seg === k ? 'on' : ''}">${l}</button>`).join('')}</div>${body}`;
+}
+
+// ---------- sheets (forms) ----------
+const dlg = $('#dlg');
+function sheet(title, html) {
+  $('#sheet').innerHTML = `<h3><span>${esc(title)}</span><button class="x" data-act="close">✕</button></h3>${html}`;
+  if (!dlg.open) dlg.showModal();
+}
+function closeSheet() { if (dlg.open) dlg.close(); }
+dlg.addEventListener('click', e => { if (e.target === dlg) closeSheet(); });
+const val = id => { const el = document.getElementById(id); return el ? el.value.trim() : ''; };
+const chk = id => !!document.getElementById(id)?.checked;
+
+function editFill(id) {
+  const f = S.fills.find(x => x.id === id) || { date: today(), odo: '', litres: '', total: '', full: true, missed: false, station: '', note: '' };
+  const st = fuelStats();
+  sheet(id ? 'Edit fill-up' : 'Add fill-up', `
+    <div class="two"><div><label>Date</label><input type="date" id="fDate" value="${esc(f.date)}"></div>
+    <div><label>Odometer (km)</label><input inputmode="numeric" id="fOdo" value="${esc(f.odo)}" placeholder="${st.lastOdo ? 'last ' + st.lastOdo : ''}"></div></div>
+    <div class="two"><div><label>Litres</label><input inputmode="decimal" id="fL" value="${esc(f.litres)}"></div>
+    <div><label>Price per litre</label><input inputmode="decimal" id="fP" value="${f.litres && f.total ? (f.total / f.litres).toFixed(2) : st.lastPrice ? st.lastPrice.toFixed(0) : ''}"></div></div>
+    <label>Total paid (${esc(S.settings.currency)})</label><input inputmode="decimal" id="fT" value="${esc(f.total)}">
+    <div class="small muted" style="margin-top:4px">Fill any two of litres, price and total; the third is worked out.</div>
+    <label class="chk"><input type="checkbox" id="fFull" ${f.full ? 'checked' : ''}> Full tank</label>
+    <label class="chk"><input type="checkbox" id="fMiss" ${f.missed ? 'checked' : ''}> I missed logging the previous fill-up</label>
+    <label>Station</label><input id="fSt" value="${esc(f.station)}" placeholder="e.g. Ceypetco Nugegoda">
+    <label>Note</label><input id="fN" value="${esc(f.note)}">
+    <div class="btns" style="margin-top:16px"><button class="btn-p" style="flex:1" data-act="saveFill" data-id="${esc(id || '')}">Save</button>${id ? `<button class="btn-d" data-act="delFill" data-id="${esc(id)}">Delete</button>` : ''}</div>`);
+  const L_ = $('#fL'), P = $('#fP'), T = $('#fT');
+  const calc = src => () => {
+    const l = num(L_.value), p = num(P.value), t = num(T.value);
+    if (src !== 'T' && l && p) T.value = Math.round(l * p);
+    else if (src === 'T' && t && p) L_.value = (t / p).toFixed(2);
+  };
+  L_.addEventListener('input', calc('L')); P.addEventListener('input', calc('P')); T.addEventListener('input', calc('T'));
+}
+function saveFill(id) {
+  let litres = num(val('fL')), total = num(val('fT')); const price = num(val('fP')), odo = num(val('fOdo'));
+  if (!litres && total && price) litres = total / price;
+  if (!total && litres && price) total = litres * price;
+  if (!odo || !litres) return toast('Odometer and litres are needed');
+  const rec = { date: val('fDate') || today(), odo, litres: +litres.toFixed(2), total: total ? Math.round(total * 100) / 100 : null, full: chk('fFull'), missed: chk('fMiss'), station: val('fSt'), note: val('fN') };
+  if (id) Object.assign(S.fills.find(x => x.id === id), rec); else S.fills.push({ id: uid(), veh: veh().id, ...rec });
+  save(); closeSheet(); render();
+  const e = econ(fillsV()); const me = id || S.fills[S.fills.length - 1].id;
+  if (e.get(me)) toast(`${fmt(e.get(me).kmpl, 1)} km/L since last full tank`);
+}
+function editCost(id) {
+  const c = S.costs.find(x => x.id === id) || { date: today(), cat: 'Service', title: '', amount: '', odo: '', note: '' };
+  sheet(id ? 'Edit cost' : 'Add cost', `
+    <label>Category</label><select id="cCat">${COST_CATS.map(k => `<option${k === c.cat ? ' selected' : ''}>${esc(k)}</option>`).join('')}${COST_CATS.includes(c.cat) ? '' : `<option selected>${esc(c.cat)}</option>`}</select>
+    <label>Title</label><input id="cTitle" value="${esc(c.title)}" placeholder="e.g. Oil + filter change">
+    <div class="two"><div><label>Amount (${esc(S.settings.currency)})</label><input inputmode="decimal" id="cAmt" value="${esc(c.amount)}"></div>
+    <div><label>Date</label><input type="date" id="cDate" value="${esc(c.date)}"></div></div>
+    <label>Odometer (km, optional)</label><input inputmode="numeric" id="cOdo" value="${esc(c.odo || '')}">
+    <label>Note</label><input id="cNote" value="${esc(c.note)}">
+    ${id ? '' : `<label class="chk"><input type="checkbox" id="cRem"> Also remind me next time</label>
+    <div id="cRemBox" style="display:none" class="two"><div><label>In months</label><input inputmode="numeric" id="cRm" placeholder="e.g. 6"></div><div><label>Or in km</label><input inputmode="numeric" id="cRk" placeholder="e.g. 5000"></div></div>`}
+    <div class="btns" style="margin-top:16px"><button class="btn-p" style="flex:1" data-act="saveCost" data-id="${esc(id || '')}">Save</button>${id ? `<button class="btn-d" data-act="delCost" data-id="${esc(id)}">Delete</button>` : ''}</div>`);
+  const cr = $('#cRem'); if (cr) cr.addEventListener('change', () => { $('#cRemBox').style.display = cr.checked ? '' : 'none'; });
+}
+function saveCost(id) {
+  const amount = num(val('cAmt')); if (amount == null) return toast('Enter an amount');
+  const rec = { date: val('cDate') || today(), cat: val('cCat'), title: val('cTitle'), amount, odo: num(val('cOdo')), note: val('cNote') };
+  if (id) Object.assign(S.costs.find(x => x.id === id), rec); else S.costs.push({ id: uid(), veh: veh().id, ...rec });
+  if (!id && chk('cRem')) {
+    const m = num(val('cRm')), k = num(val('cRk'));
+    if (m || k) {
+      const d = new Date(rec.date); if (m) d.setMonth(d.getMonth() + m);
+      S.reminders.push({ id: uid(), veh: veh().id, title: rec.title || rec.cat, dueDate: m ? d.toISOString().slice(0, 10) : '', dueOdo: k ? (rec.odo || currentOdo()) + k : null, everyMonths: m || null, everyKm: k || null, done: false });
+    }
+  }
+  save(); closeSheet(); render();
+}
+function editRem(id) {
+  const r = S.reminders.find(x => x.id === id) || { title: '', dueDate: '', dueOdo: '', everyMonths: '', everyKm: '', note: '' };
+  sheet(id ? 'Reminder' : 'Add reminder', `
+    <label>What</label><input id="rT" value="${esc(r.title)}" placeholder="e.g. Engine oil change">
+    <div class="two"><div><label>Due date</label><input type="date" id="rD" value="${esc(r.dueDate)}"></div><div><label>Or at odometer km</label><input inputmode="numeric" id="rO" value="${esc(r.dueOdo || '')}" placeholder="now ${fmt(currentOdo())}"></div></div>
+    <div class="two"><div><label>Repeat every months</label><input inputmode="numeric" id="rM" value="${esc(r.everyMonths || '')}"></div><div><label>Repeat every km</label><input inputmode="numeric" id="rK" value="${esc(r.everyKm || '')}"></div></div>
+    <div class="btns" style="margin-top:16px"><button class="btn-p" style="flex:1" data-act="saveRem" data-id="${esc(id || '')}">Save</button>
+    ${id && !r.done ? `<button class="btn-g" data-act="doneRem" data-id="${esc(id)}">Done</button>` : ''}</div>
+    ${id ? `<div class="btns" style="margin-top:8px">${r.dueDate ? `<button data-act="icsRem" data-id="${esc(id)}">Add to Calendar</button>` : ''}<button class="btn-d" data-act="delRem" data-id="${esc(id)}">Delete</button></div>` : ''}
+    <p class="small muted">Web apps can't send reliable alerts, so "Add to Calendar" puts date reminders in your iPhone Calendar with a 3-day alert. Due items also show on Home.</p>`);
+}
+function saveRem(id) {
+  const t = val('rT'); if (!t) return toast('Give it a name');
+  const rec = { title: t, dueDate: val('rD'), dueOdo: num(val('rO')), everyMonths: num(val('rM')), everyKm: num(val('rK')) };
+  if (id) Object.assign(S.reminders.find(x => x.id === id), rec); else S.reminders.push({ id: uid(), veh: veh().id, done: false, ...rec });
+  save(); closeSheet(); render();
+}
+function doneRem(id) {
+  const r = S.reminders.find(x => x.id === id); r.done = true;
+  if (r.everyMonths || r.everyKm) {
+    const d = new Date(); if (r.everyMonths) d.setMonth(d.getMonth() + r.everyMonths);
+    S.reminders.push({ ...r, id: uid(), done: false, dueDate: r.everyMonths ? d.toISOString().slice(0, 10) : '', dueOdo: r.everyKm ? currentOdo() + r.everyKm : null });
+    toast('Next one scheduled');
+  }
+  save(); closeSheet(); render();
+}
+function editVeh(id) {
+  const v = S.vehicles.find(x => x.id === id) || { name: '', plate: '', tank: '' };
+  sheet(id ? 'Vehicle' : 'Add vehicle', `
+    <label>Name</label><input id="vN" value="${esc(v.name)}"><label>Number plate</label><input id="vP" value="${esc(v.plate || '')}">
+    <label>Tank size (L)</label><input inputmode="decimal" id="vT" value="${esc(v.tank || '')}">
+    <div class="btns" style="margin-top:16px"><button class="btn-p" style="flex:1" data-act="saveVeh" data-id="${esc(id || '')}">Save</button>
+    ${id && S.vehicles.length > 1 ? `<button class="btn-d" data-act="delVeh" data-id="${esc(id)}">Delete</button>` : ''}</div>`);
+}
+async function showTrip(id) {
+  const t = S.trips.find(x => x.id === id); if (!t) return;
+  sheet('Trip', `<input id="tName" value="${esc(t.name)}" placeholder="Name this trip, e.g. Colombo to Kandy">
+    <div class="map" id="tmap" style="margin-top:10px"></div>
+    <div class="small muted" style="margin:6px 0">Route colour: <span style="color:#3ecf8e">&lt;30</span> · <span style="color:#a3d95b">30–60</span> · <span style="color:#f5b041">60–80</span> · <span style="color:#ff8c42">80–100</span> · <span style="color:#ff4d4d">100+</span> km/h</div>
+    <div class="grid3">
+      <div class="stat"><div class="v">${fmt(t.dist / 1000, 1)}</div><div class="l">km</div></div>
+      <div class="stat"><div class="v">${dur(t.dur)}</div><div class="l">total time</div></div>
+      <div class="stat"><div class="v">${fmt(t.max)}</div><div class="l">top km/h</div></div>
+      <div class="stat"><div class="v">${t.moving ? fmt(t.dist / 1000 / (t.moving / 36e5)) : '–'}</div><div class="l">avg moving</div></div>
+      <div class="stat"><div class="v">${dur(t.moving || 0)}</div><div class="l">moving</div></div>
+      <div class="stat"><div class="v">${dur(Math.max(0, t.dur - (t.moving || 0)))}</div><div class="l">stopped</div></div>
+    </div>
+    <p class="small muted">${dtstr(t.start)} to ${dtstr(t.end)}</p>
+    <div class="btns"><button class="btn-p" style="flex:1" data-act="saveTripName" data-id="${esc(id)}">Save name</button><button data-act="gpxTrip" data-id="${esc(id)}">GPX</button><button class="btn-d" data-act="delTrip" data-id="${esc(id)}">Delete</button></div>`);
+  const pts = await DB.get('trip:' + id);
+  if (window.L) { const m = mkMap($('#tmap')); setTimeout(() => { m.invalidateSize(); drawRoute(m, pts); }, 60); }
+}
+
+// ---------- import / export ----------
+function download(blob, name) {
+  const file = new File([blob], name, { type: blob.type });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    navigator.share({ files: [file], title: name }).catch(() => { });
+    return;
+  }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+function pickFile(accept) {
+  return new Promise(res => {
+    const i = document.createElement('input'); i.type = 'file'; i.accept = accept;
+    i.addEventListener('change', () => res(i.files[0])); i.click();
+  });
+}
+async function exportJson() {
+  const trips = {};
+  for (const t of S.trips) trips[t.id] = await DB.get('trip:' + t.id);
+  download(new Blob([JSON.stringify({ app: 'drivelog', exported: new Date().toISOString(), state: S, trips })], { type: 'application/json' }), `drivelog-backup-${today()}.json`);
+}
+async function importJson() {
+  const f = await pickFile('.json,application/json'); if (!f) return;
+  try {
+    const d = JSON.parse(await f.text());
+    if (d.app !== 'drivelog' || !d.state) throw new Error('Not a Drivelog backup');
+    if (!confirm('Replace everything on this phone with this backup?')) return;
+    S = { ...DEFAULT(), ...d.state };
+    for (const [k, v] of Object.entries(d.trips || {})) if (v) await DB.set('trip:' + k, v);
+    await DB.set('state', S); render(); toast('Backup restored');
+  } catch (e) { toast('Restore failed: ' + e.message, 4000); }
+}
+function parseCSV(text) {
+  const rows = []; let row = [], f = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c === '"') { if (text[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += c; }
+    else if (c === '"') q = true;
+    else if (c === ',') { row.push(f); f = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(f); rows.push(row); row = []; f = ''; }
+    else f += c;
+  }
+  if (f || row.length) { row.push(f); rows.push(row); }
+  return rows;
+}
+function fuelioSections(text) {
+  const rows = parseCSV(text.replace(/^\uFEFF/, '')), secs = {}; let cur = null;
+  for (const r of rows) {
+    if (r[0] && r[0].startsWith('##')) { cur = r[0].replace(/#/g, '').trim().toLowerCase(); secs[cur] = { head: null, rows: [] }; continue; }
+    if (!cur || !r.some(x => x)) continue;
+    if (!secs[cur].head) secs[cur].head = r.map(h => h.toLowerCase()); else secs[cur].rows.push(r);
+  }
+  return secs;
+}
+const col = (head, ...names) => {
+  const clean = h => h.replace(/\s*\(.*\)\s*$/, '').trim();
+  for (const n of names) { const i = head.findIndex(h => clean(h) === n); if (i >= 0) return i; }
+  return head.findIndex(h => names.some(n => h.startsWith(n)));
+};
+const fdate = s => { s = (s || '').trim().slice(0, 10); if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s; const m = s.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})/); return m ? `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` : today(); };
+async function importFuelio() {
+  const f = await pickFile('.csv,text/csv,text/plain'); if (!f) return;
+  try {
+    const secs = fuelioSections(await f.text());
+    const log = secs.log, costs = secs.costs, cats = secs.costcategories;
+    if (!log && !costs) throw new Error('No "## Log" section found. Is this a Fuelio CSV?');
+    const v = veh().id; let nf = 0, nc = 0;
+    const seen = new Set(S.fills.filter(x => x.veh === v).map(x => x.date + '|' + x.odo));
+    if (log) {
+      const h = log.head, iD = col(h, 'data', 'date'), iO = col(h, 'odo'), iF = col(h, 'fuel'), iFull = col(h, 'full'), iP = col(h, 'price'), iC = col(h, 'city'), iN = col(h, 'notes'), iM = col(h, 'missed'), iVP = col(h, 'volumeprice');
+      for (const r of log.rows) {
+        const odo = num(r[iO]), litres = num(r[iF]); if (!odo || !litres) continue;
+        const date = fdate(r[iD]); if (seen.has(date + '|' + odo)) continue;
+        let total = num(r[iP]); if (!total && iVP >= 0 && num(r[iVP])) total = num(r[iVP]) * litres;
+        S.fills.push({ id: uid(), veh: v, date, odo, litres, total, full: r[iFull] !== '0', missed: iM >= 0 && r[iM] === '1', station: iC >= 0 ? r[iC] : '', note: iN >= 0 ? r[iN] : '' }); nf++;
+      }
+    }
+    if (costs) {
+      const catMap = {};
+      if (cats) { const ci = col(cats.head, 'costtypeid'), cn = col(cats.head, 'name'); cats.rows.forEach(r => catMap[r[ci]] = r[cn]); }
+      const h = costs.head, iT = col(h, 'costtitle', 'title'), iD = col(h, 'date'), iO = col(h, 'odo'), iCT = col(h, 'costtypeid'), iN = col(h, 'notes'), iA = col(h, 'cost'), iTpl = col(h, 'istemplate'), iInc = col(h, 'isincome');
+      for (const r of costs.rows) {
+        if (iTpl >= 0 && r[iTpl] === '1') continue;
+        const amount = num(r[iA]); if (amount == null) continue;
+        S.costs.push({ id: uid(), veh: v, date: fdate(r[iD]), odo: num(r[iO]), cat: catMap[r[iCT]] || 'Other', title: r[iT] || '', amount: iInc >= 0 && r[iInc] === '1' ? -amount : amount, note: iN >= 0 ? r[iN] : '' }); nc++;
+      }
+    }
+    save(); render(); toast(`Imported ${nf} fill-ups and ${nc} costs`, 4000);
+  } catch (e) { toast('Import failed: ' + e.message, 5000); }
+}
+function csvOut(rows) { return rows.map(r => r.map(x => { x = x == null ? '' : String(x); return /[",\n]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x; }).join(',')).join('\n'); }
+function exportCsv(kind) {
+  let rows;
+  if (kind === 'fills') { const e = econ(fillsV()); rows = [['date', 'odometer_km', 'litres', 'total', 'price_per_litre', 'full', 'km_per_litre', 'station', 'note'], ...fillsV().map(f => [f.date, f.odo, f.litres, f.total, f.total && f.litres ? (f.total / f.litres).toFixed(2) : '', f.full ? 1 : 0, e.get(f.id) ? e.get(f.id).kmpl.toFixed(2) : '', f.station, f.note])]; }
+  else if (kind === 'costs') rows = [['date', 'category', 'title', 'amount', 'odometer_km', 'note'], ...costsV().map(c => [c.date, c.cat, c.title, c.amount, c.odo, c.note])];
+  else rows = [['start', 'end', 'name', 'distance_km', 'duration_min', 'moving_min', 'top_kmh'], ...tripsV().map(t => [new Date(t.start).toISOString(), new Date(t.end).toISOString(), t.name, (t.dist / 1000).toFixed(2), Math.round(t.dur / 6e4), Math.round((t.moving || 0) / 6e4), Math.round(t.max)])];
+  download(new Blob([csvOut(rows)], { type: 'text/csv' }), `drivelog-${kind}-${today()}.csv`);
+}
+async function gpxTrip(id) {
+  const t = S.trips.find(x => x.id === id), pts = await DB.get('trip:' + id) || [];
+  const g = `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Drivelog" xmlns="http://www.topografix.com/GPX/1/1"><trk><name>${esc(t.name || dtstr(t.start))}</name><trkseg>${pts.map(p => `<trkpt lat="${p[0]}" lon="${p[1]}"><time>${new Date(p[2]).toISOString()}</time></trkpt>`).join('')}</trkseg></trk></gpx>`;
+  download(new Blob([g], { type: 'application/gpx+xml' }), `trip-${new Date(t.start).toISOString().slice(0, 10)}.gpx`);
+}
+
+// ---------- events ----------
+const ACT = {
+  tab: el => { TAB = el.dataset.v; render(); },
+  sub: el => { SUB[el.dataset.k] = el.dataset.v; render(); },
+  close: closeSheet,
+  editFill: el => editFill(el.dataset.id), saveFill: el => saveFill(el.dataset.id),
+  delFill: el => { if (confirm('Delete this fill-up?')) { S.fills = S.fills.filter(x => x.id !== el.dataset.id); save(); closeSheet(); render(); } },
+  editCost: el => editCost(el.dataset.id), saveCost: el => saveCost(el.dataset.id),
+  delCost: el => { if (confirm('Delete this cost?')) { S.costs = S.costs.filter(x => x.id !== el.dataset.id); save(); closeSheet(); render(); } },
+  editRem: el => editRem(el.dataset.id), saveRem: el => saveRem(el.dataset.id), doneRem: el => doneRem(el.dataset.id),
+  icsRem: el => icsFor(S.reminders.find(x => x.id === el.dataset.id)),
+  delRem: el => { S.reminders = S.reminders.filter(x => x.id !== el.dataset.id); save(); closeSheet(); render(); },
+  editVeh: el => editVeh(el.dataset.id),
+  saveVeh: el => {
+    const id = el.dataset.id, rec = { name: val('vN') || 'Car', plate: val('vP'), tank: num(val('vT')) };
+    if (id) Object.assign(S.vehicles.find(v => v.id === id), rec); else { const n = { id: uid(), ...rec }; S.vehicles.push(n); S.activeVeh = n.id; }
+    save(); closeSheet(); render();
+  },
+  delVeh: el => {
+    const id = el.dataset.id; if (!confirm('Delete this vehicle and all its fill-ups, costs and reminders?')) return;
+    S.vehicles = S.vehicles.filter(v => v.id !== id); ['fills', 'costs', 'reminders'].forEach(k => S[k] = S[k].filter(x => x.veh !== id));
+    S.activeVeh = S.vehicles[0].id; save(); closeSheet(); render();
+  },
+  saveSettings: () => { S.settings.currency = val('setCur') || 'LKR'; save(); render(); toast('Saved'); },
+  startTrip: () => startTrip(false), stopTrip: () => { if (confirm('Stop recording and save this trip?')) stopTrip(); },
+  showTrip: el => showTrip(el.dataset.id),
+  saveTripName: el => { S.trips.find(t => t.id === el.dataset.id).name = val('tName'); save(); closeSheet(); render(); },
+  delTrip: async el => { if (!confirm('Delete this trip?')) return; S.trips = S.trips.filter(t => t.id !== el.dataset.id); await DB.del('trip:' + el.dataset.id); save(); closeSheet(); render(); },
+  gpxTrip: el => gpxTrip(el.dataset.id),
+  exportJson, importJson, importFuelio, exportCsv: el => exportCsv(el.dataset.v),
+  wipe: async () => { if (!confirm('Erase ALL Drivelog data on this phone? Export a backup first.')) return; for (const t of S.trips) await DB.del('trip:' + t.id); S = DEFAULT(); await DB.set('state', S); render(); },
+};
+document.addEventListener('click', e => {
+  const n = e.target.closest('[data-tab]'); if (n) { TAB = n.dataset.tab; render(); window.scrollTo(0, 0); return; }
+  const a = e.target.closest('[data-act]'); if (!a) return;
+  e.preventDefault(); const fn = ACT[a.dataset.act]; if (fn) fn(a);
+});
+$('#fab').addEventListener('click', () => {
+  if (TAB === 'costs') editCost(); else if (TAB === 'more') editRem(); else editFill();
+});
+$('#vehSel').addEventListener('change', e => { S.activeVeh = e.target.value; save(); render(); });
+
+// ---------- boot ----------
+const VERSION = '1.0';
+(async () => {
+  try { const s = await DB.get('state'); if (s) S = { ...DEFAULT(), ...s, settings: { ...DEFAULT().settings, ...(s.settings || {}) } }; } catch (e) { toast('Storage error: ' + e.message); }
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { }
+  render();
+  const pending = await DB.get('recTrip');
+  if (pending && pending.pts && pending.pts.length) {
+    R.trip = pending; TAB = 'trips';
+    if (confirm('A trip was still recording when the app closed. Continue recording it? (Cancel saves it as finished.)')) startTrip(true);
+    else { R.on = true; await stopTrip(); }
+  }
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
+})();
