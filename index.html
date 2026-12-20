@@ -20,13 +20,15 @@
   --safe-b:env(safe-area-inset-bottom);--safe-t:env(safe-area-inset-top);
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-html,body{margin:0;background:var(--bg);color:var(--text);font:16px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,sans-serif}
-body{padding-top:var(--safe-t);padding-bottom:calc(70px + var(--safe-b))}
-header{position:sticky;top:0;z-index:20;background:rgba(15,17,21,.92);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);padding:12px 16px 10px;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--line)}
+html,body{margin:0;background:var(--bg);color:var(--text);font:16px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,sans-serif;height:100%;overflow:hidden;overscroll-behavior:none}
+/* app shell: no page scrolling and no position:fixed bars, which iOS 26 home-screen apps misplace */
+body{position:fixed;inset:0;display:flex;flex-direction:column}
+#view{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;width:100%}
+header{flex:none;z-index:20;background:var(--bg);padding:calc(var(--safe-t) + 10px) 16px 10px;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--line)}
 header h1{font-size:22px;margin:0;flex:1}
 header select{max-width:45%}
-main{padding:14px 14px 24px;max-width:720px;margin:0 auto}
-nav{position:fixed;bottom:0;left:0;right:0;z-index:30;display:flex;background:rgba(24,27,34,.96);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border-top:1px solid var(--line);padding-bottom:var(--safe-b)}
+main{padding:14px 14px 96px;max-width:720px;margin:0 auto}
+nav{flex:none;z-index:30;display:flex;background:#181b22;border-top:1px solid var(--line);padding-bottom:max(calc(var(--safe-b) - 10px), 6px)}
 nav button{flex:1;background:none;border:0;color:var(--muted);padding:8px 0 8px;font-size:11px;display:flex;flex-direction:column;align-items:center;gap:2px}
 nav button svg{width:24px;height:24px}
 nav button.on{color:var(--accent)}
@@ -55,7 +57,7 @@ button,.btn{font:inherit;border:0;border-radius:12px;padding:11px 16px;backgroun
 .btn-d{background:var(--bad);color:#1f0505}
 .btn-w{width:100%}
 .btns{display:flex;gap:8px;flex-wrap:wrap}
-.fab{position:fixed;right:18px;bottom:calc(84px + var(--safe-b));z-index:25;width:56px;height:56px;border-radius:28px;font-size:30px;line-height:1;padding:0;background:var(--accent);color:#04121f;box-shadow:0 6px 20px rgba(0,0,0,.45)}
+.fab{position:absolute;right:18px;bottom:calc(74px + max(calc(var(--safe-b) - 10px), 6px));z-index:25;width:56px;height:56px;border-radius:28px;font-size:30px;line-height:1;padding:0;background:var(--accent);color:#04121f;box-shadow:0 6px 20px rgba(0,0,0,.45)}
 label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
 input,select,textarea{width:100%;font:inherit;font-size:16px;color:var(--text);background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:10px 12px;-webkit-appearance:none;appearance:none}
 input[type=checkbox]{width:auto;-webkit-appearance:checkbox;appearance:checkbox}
@@ -96,7 +98,7 @@ a{color:var(--accent)}
   <h1 id="title">Drivelog</h1>
   <select id="vehSel" aria-label="Vehicle"></select>
 </header>
-<main id="view"></main>
+<div id="view"><main id="main"></main></div>
 <button class="fab" id="fab" aria-label="Add">+</button>
 <nav id="nav">
   <button data-tab="home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>Home</button>

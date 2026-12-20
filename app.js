@@ -301,7 +301,7 @@ function render() {
   $('#fab').style.display = ['fuel', 'costs', 'home'].includes(TAB) || (TAB === 'more' && SUB.more === 'rem') ? '' : 'none';
   const V = { home: vHome, fuel: vFuel, trips: vTrips, costs: vCosts, more: vMore }[TAB];
   $('#title').textContent = { home: 'Drivelog', fuel: 'Fuel', trips: 'Trips', costs: 'Costs', more: 'More' }[TAB];
-  $('#view').innerHTML = V();
+  $('#main').innerHTML = V();
   if (TAB === 'trips' && R.on) mountLiveMap();
 }
 function vHome() {
@@ -631,7 +631,8 @@ async function importFuelio() {
     if (!log && !costs) throw new Error('No "## Log" section found. Is this a Fuelio CSV?');
     const v = veh().id; let nf = 0, nc = 0;
     const seen = new Set(S.fills.filter(x => x.veh === v).map(x => x.date + '|' + x.odo));
-    let fixed = 0, nr = 0;
+    let fixed = 0, nr = 0, upd = 0;
+    S.costs = S.costs.filter(c => c.amount);
     const vs = secs.vehicle;
     if (vs && vs.rows[0]) {
       const vh = vs.head, r0 = vs.rows[0], cur = veh();
@@ -644,14 +645,16 @@ async function importFuelio() {
       const h = log.head, iD = col(h, 'data', 'date'), iO = col(h, 'odo'), iF = col(h, 'fuel'), iFull = col(h, 'full'), iP = col(h, 'price'), iC = col(h, 'city'), iN = col(h, 'notes'), iM = col(h, 'missed'), iVP = col(h, 'volumeprice');
       for (const r of log.rows) {
         const odo = num(r[iO]), litres = num(r[iF]); if (!odo || !litres) continue;
-        const date = fdate(r[iD]); if (seen.has(date + '|' + odo)) continue;
+        const date = fdate(r[iD]);
         let total = num(r[iP]); const vp = iVP >= 0 ? num(r[iVP]) : null;
         if (!total && vp) total = vp * litres;
         // Fuelio sometimes stores the price per litre in the total column (e.g. 398 for 30 L): fix it
         if (total && total / litres < 50 && total >= 50) { total = total * litres; fixed++; }
         if (total) total = Math.round(total * 100) / 100;
         // Fuelio Full: 1 = full tank, 0 or 2 = partial
-        S.fills.push({ id: uid(), veh: v, date, odo, litres: Math.round(litres * 1000) / 1000, total, full: (r[iFull] || '').trim() === '1', missed: iM >= 0 && r[iM] === '1', station: iC >= 0 ? r[iC] : '', note: iN >= 0 ? r[iN] : '' }); nf++;
+        const rec = { date, odo, litres: Math.round(litres * 1000) / 1000, total, full: (r[iFull] || '').trim() === '1', missed: iM >= 0 && r[iM] === '1', station: iC >= 0 ? r[iC] : '', note: iN >= 0 ? r[iN] : '' };
+        const old = seen.has(date + '|' + odo) && S.fills.find(x => x.veh === v && x.date === date && x.odo === odo);
+        if (old) { Object.assign(old, rec); upd++; } else { S.fills.push({ id: uid(), veh: v, ...rec }); nf++; }
       }
     }
     if (costs) {
@@ -679,7 +682,7 @@ async function importFuelio() {
         S.costs.push({ id: uid(), veh: v, date, odo: num(r[iO]) || null, cat, title, amount: iInc >= 0 && r[iInc] === '1' ? -amount : amount, note: iN >= 0 ? r[iN] : '' }); nc++;
       }
     }
-    save(); render(); toast(`Imported ${nf} fill-ups, ${nc} costs and ${nr} reminders` + (fixed ? `. Fixed ${fixed} fill-up where Fuelio had the litre price as the total.` : ''), 6000);
+    save(); render(); toast(`Imported ${nf} fill-ups, ${nc} costs and ${nr} reminders` + (upd ? `, updated ${upd} fill-ups` : '') + (fixed ? `. Fixed ${fixed} fill-up where Fuelio had the litre price as the total.` : ''), 6000);
   } catch (e) { toast('Import failed: ' + e.message, 5000); }
 }
 
@@ -800,7 +803,7 @@ const ACT = {
   wipe: async () => { if (!confirm('Erase ALL Drivelog data on this phone? Export a backup first.')) return; for (const t of S.trips) await DB.del('trip:' + t.id); S = DEFAULT(); await DB.set('state', S); render(); },
 };
 document.addEventListener('click', e => {
-  const n = e.target.closest('[data-tab]'); if (n) { TAB = n.dataset.tab; render(); window.scrollTo(0, 0); return; }
+  const n = e.target.closest('[data-tab]'); if (n) { TAB = n.dataset.tab; render(); $('#view').scrollTop = 0; return; }
   const a = e.target.closest('[data-act]'); if (!a) return;
   e.preventDefault(); const fn = ACT[a.dataset.act]; if (fn) fn(a);
 });
@@ -810,7 +813,7 @@ $('#fab').addEventListener('click', () => {
 $('#vehSel').addEventListener('change', e => { S.activeVeh = e.target.value; save(); render(); });
 
 // ---------- boot ----------
-const VERSION = '1.2';
+const VERSION = '1.3';
 (async () => {
   try { const s = await DB.get('state'); if (s) S = { ...DEFAULT(), ...s, settings: { ...DEFAULT().settings, ...(s.settings || {}) } }; } catch (e) { toast('Storage error: ' + e.message); }
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { }
