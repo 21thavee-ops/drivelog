@@ -574,9 +574,13 @@ function download(blob, name) {
   document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
 }
 function pickFile(accept) {
+  // iOS Safari can drop the change event of a file input that isn't in the page, so attach it first
   return new Promise(res => {
     const i = document.createElement('input'); i.type = 'file'; i.accept = accept;
-    i.addEventListener('change', () => res(i.files[0])); i.click();
+    i.style.cssText = 'position:absolute;left:-9999px;opacity:0';
+    document.body.appendChild(i);
+    i.addEventListener('change', () => { const f = i.files[0]; i.remove(); if (f) toast('Reading ' + f.name + '…', 1500); res(f); });
+    i.click();
   });
 }
 async function exportJson() {
@@ -722,7 +726,7 @@ function parseTimeline(d) {
   return { drives, path };
 }
 async function importTimeline() {
-  const f = await pickFile('.json,application/json'); if (!f) return;
+  const f = await pickFile('.json,application/json,text/plain,*/*'); if (!f) return;
   try {
     const { drives, path } = parseTimeline(JSON.parse(await f.text()));
     if (!drives.length) throw new Error('No car drives found. Is this a Google Maps Timeline export?');
@@ -816,7 +820,7 @@ $('#fab').addEventListener('click', () => {
 $('#vehSel').addEventListener('change', e => { S.activeVeh = e.target.value; save(); render(); });
 
 // ---------- boot ----------
-const VERSION = '1.6';
+const VERSION = '1.7';
 (async () => {
   try { const s = await DB.get('state'); if (s) S = { ...DEFAULT(), ...s, settings: { ...DEFAULT().settings, ...(s.settings || {}) } }; } catch (e) { toast('Storage error: ' + e.message); }
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { }
