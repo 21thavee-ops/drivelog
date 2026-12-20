@@ -435,7 +435,7 @@ function vMore() {
       <button class="btn-w" data-act="importTimeline" style="margin-top:10px">Import Google Maps Timeline</button></div>
       <div class="card"><h2>Export CSV</h2><div class="btns"><button data-act="exportCsv" data-v="fills">Fill-ups CSV</button><button data-act="exportCsv" data-v="costs">Costs CSV</button><button data-act="exportCsv" data-v="trips">Trips CSV</button></div></div>
       <div class="card"><h2>About</h2><p class="small muted">Drivelog ${VERSION}. Maps © OpenStreetMap contributors, © CARTO. ${navigator.standalone ? 'Running from the Home Screen.' : 'Tip: in Safari tap Share › Add to Home Screen.'}</p>
-      <button class="btn-d" data-act="wipe">Erase all data</button></div>`;
+      <div class="btns"><button data-act="checkUpdate">Check for update</button><button class="btn-d" data-act="wipe">Erase all data</button></div></div>`;
   }
   return `<div class="seg">${[['rem', 'Reminders'], ['veh', 'Vehicles'], ['data', 'Data']].map(([k, l]) => `<button data-act="sub" data-k="more" data-v="${k}" class="${seg === k ? 'on' : ''}">${l}</button>`).join('')}</div>${body}`;
 }
@@ -897,6 +897,12 @@ const ACT = {
   icsRem: el => icsFor(S.reminders.find(x => x.id === el.dataset.id)),
   delRem: el => { S.reminders = S.reminders.filter(x => x.id !== el.dataset.id); save(); closeSheet(); render(); },
   editVeh: el => editVeh(el.dataset.id),
+  checkUpdate: async () => {
+    toast('Checking…');
+    try { const r = await fetch('app.js', { cache: 'no-store' }); const m = (await r.text()).match(/const VERSION = '([^']+)'/);
+      if (m && m[1] !== VERSION) { toast('Updating to ' + m[1] + '…'); const reg = await navigator.serviceWorker?.getRegistration(); await reg?.update(); setTimeout(() => location.reload(), 800); }
+      else toast('You have the latest version (' + VERSION + ')'); } catch (e) { toast('Offline, try again later'); }
+  },
   locStation: () => findStations(false),
   pickStation: el => { $('#fSt').value = el.dataset.name; document.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c === el)); },
   addAtt: el => addAtt(el.dataset.id), showQR: () => showQR(),
@@ -935,7 +941,7 @@ $('#fab').addEventListener('click', () => {
 $('#vehSel').addEventListener('change', e => { S.activeVeh = e.target.value; save(); render(); });
 
 // ---------- boot ----------
-const VERSION = '1.9';
+const VERSION = '1.10';
 (async () => {
   try { const s = await DB.get('state'); if (s) S = { ...DEFAULT(), ...s, settings: { ...DEFAULT().settings, ...(s.settings || {}) } }; } catch (e) { toast('Storage error: ' + e.message); }
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { }
@@ -946,5 +952,9 @@ const VERSION = '1.9';
     if (confirm('A trip was still recording when the app closed. Continue recording it? (Cancel saves it as finished.)')) startTrip(true);
     else { R.on = true; await stopTrip(); }
   }
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => reg.update()).catch(() => { });
+    let had = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !R.on) location.reload(); had = true; });
+  }
 })();
