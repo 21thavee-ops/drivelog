@@ -463,9 +463,12 @@ function editFill(id) {
     <div class="small muted" style="margin-top:4px">Fill any two of litres, price and total; the third is worked out.</div>
     <label class="chk"><input type="checkbox" id="fFull" ${f.full ? 'checked' : ''}> Full tank</label>
     <label class="chk"><input type="checkbox" id="fMiss" ${f.missed ? 'checked' : ''}> I missed logging the previous fill-up</label>
-    <label>Station</label><input id="fSt" value="${esc(f.station)}" placeholder="e.g. Ceypetco Nugegoda">
+    <label>Station</label><div style="display:flex;gap:8px"><input id="fSt" value="${esc(f.station)}" placeholder="e.g. Ceypetco Nugegoda"><button data-act="locStation" style="flex:none" aria-label="Use my location">📍</button></div>
+    <input type="hidden" id="fLat" value="${esc(f.lat ?? '')}"><input type="hidden" id="fLon" value="${esc(f.lon ?? '')}">
+    <div id="stChips" class="chips"></div>
     <label>Note</label><input id="fN" value="${esc(f.note)}">
     <div class="btns" style="margin-top:16px"><button class="btn-p" style="flex:1" data-act="saveFill" data-id="${esc(id || '')}">Save</button>${id ? `<button class="btn-d" data-act="delFill" data-id="${esc(id)}">Delete</button>` : ''}</div>`);
+  if (!id) findStations(true);
   const L_ = $('#fL'), P = $('#fP'), T = $('#fT');
   const calc = src => () => {
     const l = num(L_.value), p = num(P.value), t = num(T.value);
@@ -474,12 +477,53 @@ function editFill(id) {
   };
   L_.addEventListener('input', calc('L')); P.addEventListener('input', calc('P')); T.addEventListener('input', calc('T'));
 }
+// ---------- nearby fuel stations ----------
+async function overpassStations(lat, lon, radius = 400) {
+  const q = `[out:json][timeout:8];(node["amenity"="fuel"](around:${radius},${lat},${lon});way["amenity"="fuel"](around:${radius},${lat},${lon}););out center tags;`;
+  for (const host of ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter']) {
+    try {
+      const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 9000);
+      const r = await fetch(host, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ctl.signal });
+      clearTimeout(tm); if (!r.ok) continue;
+      const d = await r.json();
+      return (d.elements || []).map(e => {
+        const t = e.tags || {}, la = e.lat ?? e.center?.lat, lo = e.lon ?? e.center?.lon;
+        const brand = t.brand || t.operator || '', nm = t.name || t['name:en'] || '';
+        const name = nm && brand && !nm.toLowerCase().includes(brand.toLowerCase().split(' ')[0]) ? `${brand} ${nm}` : (nm || brand || 'Fuel station');
+        return { name, lat: la, lon: lo, d: hav([lat, lon], [la, lo]), src: 'osm' };
+      });
+    } catch (e) { /* try next */ }
+  }
+  return null;
+}
+async function findStations(auto) {
+  const box = $('#stChips'); if (!box) return;
+  if (!('geolocation' in navigator)) return;
+  box.innerHTML = '<span class="small muted">Finding your location…</span>';
+  const pos = await new Promise(res => navigator.geolocation.getCurrentPosition(res, () => res(null), { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 }));
+  if (!$('#stChips')) return;
+  if (!pos) { box.innerHTML = auto ? '' : '<span class="small muted">Location not available. Allow it in Settings › Privacy › Location Services.</span>'; return; }
+  const lat = +pos.coords.latitude.toFixed(6), lon = +pos.coords.longitude.toFixed(6);
+  $('#fLat').value = lat; $('#fLon').value = lon;
+  // your own past fill-ups nearby
+  const mine = new Map();
+  for (const f of S.fills) if (f.lat && f.station) { const d = hav([lat, lon], [f.lat, f.lon]); if (d < 300 && (!mine.has(f.station) || mine.get(f.station).d > d)) mine.set(f.station, { name: f.station, d, src: 'mine' }); }
+  box.innerHTML = '<span class="small muted">Looking up nearby stations…</span>';
+  const osm = await overpassStations(lat, lon) || [];
+  if (!$('#stChips')) return;
+  const list = [...mine.values(), ...osm.filter(o => ![...mine.keys()].some(k => k.toLowerCase() === o.name.toLowerCase()))].sort((a, b) => (a.src === 'mine' ? a.d - 80 : a.d) - (b.src === 'mine' ? b.d - 80 : b.d)).slice(0, 6);
+  if (!list.length) { box.innerHTML = '<span class="small muted">Location saved. No fuel station found within 400 m; type the name.</span>'; return; }
+  box.innerHTML = list.map((x, i) => `<button class="chip" data-act="pickStation" data-name="${esc(x.name)}">${x.src === 'mine' ? '★ ' : ''}${esc(x.name)} <small>${fmt(x.d)} m</small></button>`).join('');
+  const fst = $('#fSt'); if (fst && !fst.value && list[0].d < 250) { fst.value = list[0].name; box.firstElementChild.classList.add('on'); }
+}
+
 function saveFill(id) {
   let litres = num(val('fL')), total = num(val('fT')); const price = num(val('fP')), odo = num(val('fOdo'));
   if (!litres && total && price) litres = total / price;
   if (!total && litres && price) total = litres * price;
   if (!odo || !litres) return toast('Odometer and litres are needed');
-  const rec = { date: val('fDate') || today(), odo, litres: +litres.toFixed(2), total: total ? Math.round(total * 100) / 100 : null, full: chk('fFull'), missed: chk('fMiss'), station: val('fSt'), note: val('fN') };
+  const rec = { date: val('fDate') || today(), odo, litres: +litres.toFixed(2), total: total ? Math.round(total * 100) / 100 : null, full: chk('fFull'), missed: chk('fMiss'), station: val('fSt'), note: val('fN'), lat: num(val('fLat')), lon: num(val('fLon')) };
+  if (rec.lat == null) { delete rec.lat; delete rec.lon; }
   if (id) Object.assign(S.fills.find(x => x.id === id), rec); else S.fills.push({ id: uid(), veh: veh().id, ...rec });
   save(); closeSheet(); render();
   const e = econ(fillsV()); const me = id || S.fills[S.fills.length - 1].id;
@@ -707,7 +751,7 @@ async function importFuelio() {
       if (cur.name === 'Toyota Vitz' && g('make')) cur.name = [g('make'), g('model'), g('year')].filter(Boolean).join(' ');
     }
     if (log) {
-      const h = log.head, iD = col(h, 'data', 'date'), iO = col(h, 'odo'), iF = col(h, 'fuel'), iFull = col(h, 'full'), iP = col(h, 'price'), iC = col(h, 'city'), iN = col(h, 'notes'), iM = col(h, 'missed'), iVP = col(h, 'volumeprice');
+      const h = log.head, iD = col(h, 'data', 'date'), iO = col(h, 'odo'), iF = col(h, 'fuel'), iFull = col(h, 'full'), iP = col(h, 'price'), iC = col(h, 'city'), iN = col(h, 'notes'), iM = col(h, 'missed'), iVP = col(h, 'volumeprice'), iLa = col(h, 'latitude'), iLo = col(h, 'longitude');
       for (const r of log.rows) {
         const odo = num(r[iO]), litres = num(r[iF]); if (!odo || !litres) continue;
         const date = fdate(r[iD]);
@@ -718,6 +762,8 @@ async function importFuelio() {
         if (total) total = Math.round(total * 100) / 100;
         // Fuelio Full: 1 = full tank, 0 or 2 = partial
         const rec = { date, odo, litres: Math.round(litres * 1000) / 1000, total, full: (r[iFull] || '').trim() === '1', missed: iM >= 0 && r[iM] === '1', station: iC >= 0 ? r[iC] : '', note: iN >= 0 ? r[iN] : '' };
+        const la = iLa >= 0 ? num(r[iLa]) : null, lo = iLo >= 0 ? num(r[iLo]) : null;
+        if (la && lo) { rec.lat = la; rec.lon = lo; }
         const old = seen.has(date + '|' + odo) && S.fills.find(x => x.veh === v && x.date === date && x.odo === odo);
         if (old) { Object.assign(old, rec); upd++; } else { S.fills.push({ id: uid(), veh: v, ...rec }); nf++; }
       }
@@ -851,6 +897,8 @@ const ACT = {
   icsRem: el => icsFor(S.reminders.find(x => x.id === el.dataset.id)),
   delRem: el => { S.reminders = S.reminders.filter(x => x.id !== el.dataset.id); save(); closeSheet(); render(); },
   editVeh: el => editVeh(el.dataset.id),
+  locStation: () => findStations(false),
+  pickStation: el => { $('#fSt').value = el.dataset.name; document.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c === el)); },
   addAtt: el => addAtt(el.dataset.id), showQR: () => showQR(),
   delAtt: async el => {
     if (!confirm('Remove this image?')) return;
@@ -887,7 +935,7 @@ $('#fab').addEventListener('click', () => {
 $('#vehSel').addEventListener('change', e => { S.activeVeh = e.target.value; save(); render(); });
 
 // ---------- boot ----------
-const VERSION = '1.8';
+const VERSION = '1.9';
 (async () => {
   try { const s = await DB.get('state'); if (s) S = { ...DEFAULT(), ...s, settings: { ...DEFAULT().settings, ...(s.settings || {}) } }; } catch (e) { toast('Storage error: ' + e.message); }
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { }
