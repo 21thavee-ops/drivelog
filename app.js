@@ -738,11 +738,14 @@ async function importTimeline() {
       if (!pts.length && d.wp.length) pts = d.wp.map((w, i) => [w[0], w[1], d.start + (d.end - d.start) * i / Math.max(1, d.wp.length - 1)]);
       if (d.sp) pts.unshift([d.sp[0], d.sp[1], d.start]);
       if (d.ep) pts.push([d.ep[0], d.ep[1], d.end]);
-      let geo = 0, max = 0;
+      // Timeline times are often rounded to whole minutes, so measure speed over windows of 3+ minutes
+      let geo = 0, max = 0; const cum = [0];
+      for (let i = 1; i < pts.length; i++) { geo += hav(pts[i - 1], pts[i]); cum.push(geo); }
       for (let i = 1; i < pts.length; i++) {
-        const m = hav(pts[i - 1], pts[i]), dt = (pts[i][2] - pts[i - 1][2]) / 1000; geo += m;
-        const k = dt >= 20 ? m / dt * 3.6 : 0; pts[i].push(Math.round(Math.min(k, 160)));
-        if (dt >= 20 && k < 160 && k > max) max = k;
+        let j = i - 1; while (j > 0 && pts[i][2] - pts[j][2] < 180000) j--;
+        const dt = (pts[i][2] - pts[j][2]) / 1000, k = dt >= 60 ? (cum[i] - cum[j]) / dt * 3.6 : 0;
+        pts[i].push(Math.round(Math.min(k, 160)));
+        if (dt >= 150 && k < 160 && k > max) max = k;
       }
       if (pts[0]) pts[0].push(pts[1] ? pts[1][3] : 0);
       const dist = d.dist || geo * 1.1; // road distance is longer than the straight-line path
@@ -813,7 +816,7 @@ $('#fab').addEventListener('click', () => {
 $('#vehSel').addEventListener('change', e => { S.activeVeh = e.target.value; save(); render(); });
 
 // ---------- boot ----------
-const VERSION = '1.4';
+const VERSION = '1.5';
 (async () => {
   try { const s = await DB.get('state'); if (s) S = { ...DEFAULT(), ...s, settings: { ...DEFAULT().settings, ...(s.settings || {}) } }; } catch (e) { toast('Storage error: ' + e.message); }
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { }
