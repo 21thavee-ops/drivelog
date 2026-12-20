@@ -169,7 +169,7 @@ function tripRecords(trips) {
   const totKm = trips.reduce((a, t) => a + t.dist, 0) / 1000, totMs = trips.reduce((a, t) => a + t.dur, 0);
   const movMs = trips.reduce((a, t) => a + (t.moving || 0), 0);
   return {
-    top: by(t => t.max), longest: by(t => t.dist), longestT: by(t => t.dur), totKm, totMs, count: trips.length,
+    top: by(t => t.max || 0), longest: by(t => t.dist), longestT: by(t => t.dur), totKm, totMs, count: trips.length,
     avg: movMs ? totKm / (movMs / 36e5) : null,
   };
 }
@@ -192,6 +192,8 @@ function badges(trips) {
     ['🏁', 'Half century', '50 trips recorded', r.count >= 50],
   ];
 }
+
+const topTxt = t => (t.est ? '~' : '') + fmt(t.max);
 
 // ---------- trip recorder ----------
 const R = { on: false, trip: null, watch: null, wake: null, timer: null, lastSave: 0, map: null, poly: null, marker: null, cur: 0 };
@@ -324,7 +326,7 @@ function vHome() {
     <div class="stat"><div class="v">${fmt(yrCost)}</div><div class="l">other costs, ${esc(S.settings.currency)}</div></div>
   </div><div style="margin-top:12px">${bars(mon, { fmtV: v => v >= 1000 ? fmt(v / 1000) + 'k' : fmt(v) })}</div></div>
   ${rec ? `<div class="card"><h2>Driving records</h2><div class="grid">
-    <div class="stat"><div class="v">${fmt(rec.top.max)}</div><div class="l">top speed km/h</div></div>
+    <div class="stat"><div class="v">${topTxt(rec.top)}</div><div class="l">top speed km/h</div></div>
     <div class="stat"><div class="v">${fmt(rec.longest.dist / 1000, 1)}</div><div class="l">longest trip km</div></div>
   </div></div>` : ''}
   ${!st.fs.length ? `<div class="card"><div class="empty">Tap + to log your first fill-up, or import your Fuelio backup from More.</div></div>` : ''}`;
@@ -375,11 +377,11 @@ function vTrips() {
   const ts = tripsV(), rec = tripRecords(ts), seg = SUB.trips || 'list';
   let body = '';
   if (seg === 'list') {
-    body = ts.length ? `<div class="card">${ts.map(t => `<div class="row" data-act="showTrip" data-id="${esc(t.id)}"><div class="main"><div class="t">${esc(t.name || dtstr(t.start))}</div><div class="sub">${t.name ? dtstr(t.start) + ' · ' : ''}${dur(t.dur)} · top ${fmt(t.max)} km/h</div></div><div class="amt">${fmt(t.dist / 1000, 1)} km</div></div>`).join('')}</div>`
+    body = ts.length ? `<div class="card">${ts.map(t => `<div class="row" data-act="showTrip" data-id="${esc(t.id)}"><div class="main"><div class="t">${esc(t.name || dtstr(t.start))}</div><div class="sub">${t.name ? dtstr(t.start) + ' · ' : ''}${dur(t.dur)} · top ${topTxt(t)} km/h${t.src === 'gmaps' ? ' · <span class="pill">Google Maps</span>' : ''}</div></div><div class="amt">${fmt(t.dist / 1000, 1)} km</div></div>`).join('')}</div>`
       : '<div class="card"><div class="empty">No trips yet. Mount your phone, plug it in, and tap Start trip.</div></div>';
   } else if (seg === 'records') {
     body = rec ? `<div class="card"><h2>Personal bests</h2>
-      <div class="row" data-act="showTrip" data-id="${esc(rec.top.id)}"><div class="main"><div class="t">Top speed</div><div class="sub">${dtstr(rec.top.start)}</div></div><div class="amt">${fmt(rec.top.max)} km/h</div></div>
+      <div class="row" data-act="showTrip" data-id="${esc(rec.top.id)}"><div class="main"><div class="t">Top speed</div><div class="sub">${dtstr(rec.top.start)}</div></div><div class="amt">${topTxt(rec.top)} km/h</div></div>
       <div class="row" data-act="showTrip" data-id="${esc(rec.longest.id)}"><div class="main"><div class="t">Longest distance</div><div class="sub">${dtstr(rec.longest.start)}</div></div><div class="amt">${fmt(rec.longest.dist / 1000, 1)} km</div></div>
       <div class="row" data-act="showTrip" data-id="${esc(rec.longestT.id)}"><div class="main"><div class="t">Longest drive</div><div class="sub">${dtstr(rec.longestT.start)}</div></div><div class="amt">${dur(rec.longestT.dur)}</div></div></div>
       <div class="card"><h2>All time</h2><div class="grid">
@@ -426,6 +428,9 @@ function vMore() {
       <div class="btns"><button class="btn-p" data-act="exportJson">Export backup</button><button data-act="importJson">Restore backup</button></div></div>
       <div class="card"><h2>Import from Fuelio</h2><p class="small muted">In Fuelio: Settings › Backup › Export to CSV, save the file to Files, then pick it here. Fill-ups and costs go into the active vehicle.</p>
       <button class="btn-w" data-act="importFuelio">Import Fuelio CSV</button></div>
+      <div class="card"><h2>Import drives from Google Maps</h2><p class="small muted">Google Maps Timeline records your drives in the background. In Google Maps: tap your profile picture › Settings › Personal content › Export Timeline data, save it to Files, then pick it here. Only car drives are imported; ones already imported are skipped.</p>
+      <label>Only drives since</label><input type="date" id="tlSince" value="${esc(S.settings.tlSince || '')}">
+      <button class="btn-w" data-act="importTimeline" style="margin-top:10px">Import Google Maps Timeline</button></div>
       <div class="card"><h2>Export CSV</h2><div class="btns"><button data-act="exportCsv" data-v="fills">Fill-ups CSV</button><button data-act="exportCsv" data-v="costs">Costs CSV</button><button data-act="exportCsv" data-v="trips">Trips CSV</button></div></div>
       <div class="card"><h2>About</h2><p class="small muted">Drivelog ${VERSION}. Maps © OpenStreetMap contributors, © CARTO. ${navigator.standalone ? 'Running from the Home Screen.' : 'Tip: in Safari tap Share › Add to Home Screen.'}</p>
       <button class="btn-d" data-act="wipe">Erase all data</button></div>`;
@@ -547,12 +552,12 @@ async function showTrip(id) {
     <div class="grid3">
       <div class="stat"><div class="v">${fmt(t.dist / 1000, 1)}</div><div class="l">km</div></div>
       <div class="stat"><div class="v">${dur(t.dur)}</div><div class="l">total time</div></div>
-      <div class="stat"><div class="v">${fmt(t.max)}</div><div class="l">top km/h</div></div>
+      <div class="stat"><div class="v">${topTxt(t)}</div><div class="l">top km/h${t.est ? ' (est.)' : ''}</div></div>
       <div class="stat"><div class="v">${t.moving ? fmt(t.dist / 1000 / (t.moving / 36e5)) : '–'}</div><div class="l">avg moving</div></div>
       <div class="stat"><div class="v">${dur(t.moving || 0)}</div><div class="l">moving</div></div>
       <div class="stat"><div class="v">${dur(Math.max(0, t.dur - (t.moving || 0)))}</div><div class="l">stopped</div></div>
     </div>
-    <p class="small muted">${dtstr(t.start)} to ${dtstr(t.end)}</p>
+    <p class="small muted">${dtstr(t.start)} to ${dtstr(t.end)}${t.src === 'gmaps' ? '. From Google Maps Timeline: the route is approximate and speeds are estimates between Timeline points.' : ''}</p>
     <div class="btns"><button class="btn-p" style="flex:1" data-act="saveTripName" data-id="${esc(id)}">Save name</button><button data-act="gpxTrip" data-id="${esc(id)}">GPX</button><button class="btn-d" data-act="delTrip" data-id="${esc(id)}">Delete</button></div>`);
   const pts = await DB.get('trip:' + id);
   if (window.L) { const m = mkMap($('#tmap')); setTimeout(() => { m.invalidateSize(); drawRoute(m, pts); }, 60); }
@@ -677,6 +682,77 @@ async function importFuelio() {
     save(); render(); toast(`Imported ${nf} fill-ups, ${nc} costs and ${nr} reminders` + (fixed ? `. Fixed ${fixed} fill-up where Fuelio had the litre price as the total.` : ''), 6000);
   } catch (e) { toast('Import failed: ' + e.message, 5000); }
 }
+
+// ---------- Google Maps Timeline import ----------
+function tlPoint(v) {
+  if (!v) return null;
+  if (typeof v === 'object') v = v.latLng || v.point || v.placeLocation?.latLng || '';
+  const m = String(v).replace(/^geo:/, '').match(/(-?\d+(?:\.\d+)?)°?\s*,\s*(-?\d+(?:\.\d+)?)/);
+  return m ? [+(+m[1]).toFixed(6), +(+m[2]).toFixed(6)] : null;
+}
+function tlTime(t) { const x = Date.parse(t); return isFinite(x) ? x : null; }
+const TL_CAR = /passenger.?vehicle|driving|in.?car|motor|taxi|in.?vehicle/i;
+function parseTimeline(d) {
+  let segs = Array.isArray(d) ? d : d.semanticSegments || d.timelineObjects || [];
+  const path = [], drives = [];
+  for (const s of segs) {
+    const st = tlTime(s.startTime || s.activitySegment?.duration?.startTimestamp);
+    if (s.timelinePath && st != null) {
+      for (const p of s.timelinePath) {
+        const ll = tlPoint(p.point || p); if (!ll) continue;
+        const t = p.time ? tlTime(p.time) : st + (+(p.durationMinutesOffsetFromStartTime || 0)) * 60000;
+        if (t != null) path.push([ll[0], ll[1], t]);
+      }
+    }
+    const a = s.activity || s.activitySegment;
+    if (!a) continue;
+    const type = a.topCandidate?.type || a.activityType || '';
+    if (!TL_CAR.test(type)) continue;
+    const start = tlTime(s.startTime || a.duration?.startTimestamp), end = tlTime(s.endTime || a.duration?.endTimestamp);
+    if (start == null || end == null || end <= start) continue;
+    const sp = tlPoint(a.start || a.startLocation && { latLng: `${a.startLocation.latitudeE7 / 1e7}, ${a.startLocation.longitudeE7 / 1e7}` });
+    const ep = tlPoint(a.end || a.endLocation && { latLng: `${a.endLocation.latitudeE7 / 1e7}, ${a.endLocation.longitudeE7 / 1e7}` });
+    const wp = (a.waypointPath?.waypoints || []).map(w => [w.latE7 / 1e7, w.lngE7 / 1e7]);
+    drives.push({ start, end, dist: num(a.distanceMeters ?? a.distance ?? a.waypointPath?.distanceMeters) || 0, sp, ep, wp });
+  }
+  path.sort((a, b) => a[2] - b[2]);
+  return { drives, path };
+}
+async function importTimeline() {
+  const f = await pickFile('.json,application/json'); if (!f) return;
+  try {
+    const { drives, path } = parseTimeline(JSON.parse(await f.text()));
+    if (!drives.length) throw new Error('No car drives found. Is this a Google Maps Timeline export?');
+    const since = val('tlSince'); S.settings.tlSince = since;
+    const sinceT = since ? Date.parse(since) : 0;
+    const have = new Set(S.trips.map(t => Math.round(t.start / 60000)));
+    let n = 0, skipped = 0;
+    for (const d of drives) {
+      if (d.start < sinceT) { skipped++; continue; }
+      if (have.has(Math.round(d.start / 60000))) { skipped++; continue; }
+      // route: start, timeline points during the drive, end
+      let pts = path.filter(p => p[2] >= d.start && p[2] <= d.end).map(p => [p[0], p[1], p[2]]);
+      if (!pts.length && d.wp.length) pts = d.wp.map((w, i) => [w[0], w[1], d.start + (d.end - d.start) * i / Math.max(1, d.wp.length - 1)]);
+      if (d.sp) pts.unshift([d.sp[0], d.sp[1], d.start]);
+      if (d.ep) pts.push([d.ep[0], d.ep[1], d.end]);
+      let geo = 0, max = 0;
+      for (let i = 1; i < pts.length; i++) {
+        const m = hav(pts[i - 1], pts[i]), dt = (pts[i][2] - pts[i - 1][2]) / 1000; geo += m;
+        const k = dt >= 20 ? m / dt * 3.6 : 0; pts[i].push(Math.round(Math.min(k, 160)));
+        if (dt >= 20 && k < 160 && k > max) max = k;
+      }
+      if (pts[0]) pts[0].push(pts[1] ? pts[1][3] : 0);
+      const dist = d.dist || geo * 1.1; // road distance is longer than the straight-line path
+      if (dist < 1000) { skipped++; continue; }
+      const avg = dist / 1000 / ((d.end - d.start) / 36e5);
+      const id = uid();
+      await DB.set('trip:' + id, pts);
+      S.trips.push({ id, veh: veh().id, start: d.start, end: d.end, dur: d.end - d.start, dist, max: Math.max(max, avg), moving: d.end - d.start, n: pts.length, name: '', src: 'gmaps', est: true });
+      have.add(Math.round(d.start / 60000)); n++;
+    }
+    save(); render(); toast(`Imported ${n} drives from Google Maps` + (skipped ? ` (${skipped} skipped: already imported, too short or too old)` : ''), 5000);
+  } catch (e) { toast('Import failed: ' + e.message, 5000); }
+}
 function csvOut(rows) { return rows.map(r => r.map(x => { x = x == null ? '' : String(x); return /[",\n]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x; }).join(',')).join('\n'); }
 function exportCsv(kind) {
   let rows;
@@ -720,7 +796,7 @@ const ACT = {
   saveTripName: el => { S.trips.find(t => t.id === el.dataset.id).name = val('tName'); save(); closeSheet(); render(); },
   delTrip: async el => { if (!confirm('Delete this trip?')) return; S.trips = S.trips.filter(t => t.id !== el.dataset.id); await DB.del('trip:' + el.dataset.id); save(); closeSheet(); render(); },
   gpxTrip: el => gpxTrip(el.dataset.id),
-  exportJson, importJson, importFuelio, exportCsv: el => exportCsv(el.dataset.v),
+  exportJson, importJson, importFuelio, importTimeline, exportCsv: el => exportCsv(el.dataset.v),
   wipe: async () => { if (!confirm('Erase ALL Drivelog data on this phone? Export a backup first.')) return; for (const t of S.trips) await DB.del('trip:' + t.id); S = DEFAULT(); await DB.set('state', S); render(); },
 };
 document.addEventListener('click', e => {
@@ -734,7 +810,7 @@ $('#fab').addEventListener('click', () => {
 $('#vehSel').addEventListener('change', e => { S.activeVeh = e.target.value; save(); render(); });
 
 // ---------- boot ----------
-const VERSION = '1.1';
+const VERSION = '1.2';
 (async () => {
   try { const s = await DB.get('state'); if (s) S = { ...DEFAULT(), ...s, settings: { ...DEFAULT().settings, ...(s.settings || {}) } }; } catch (e) { toast('Storage error: ' + e.message); }
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { }
