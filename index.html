@@ -91,6 +91,20 @@ dialog::backdrop{background:rgba(0,0,0,.6)}
 .hint{background:rgba(62,166,255,.1);border:1px solid rgba(62,166,255,.3);border-radius:12px;padding:10px 12px;font-size:13px;color:#b9dcff;margin-bottom:12px}
 .leaflet-container{background:#1d2129}
 a{color:var(--accent)}
+.atts{display:flex;flex-direction:column;gap:8px}
+.att{display:flex;align-items:center;gap:8px;background:var(--card2);border-radius:10px;padding:6px}
+.att img{width:56px;height:56px;object-fit:contain;background:#fff;border-radius:6px}
+.att input{flex:1}
+.qrv{position:fixed;inset:0;z-index:300;background:#fff;color:#111;display:flex;flex-direction:column;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)}
+.qrtop{display:flex;align-items:center;padding:10px 14px;font-weight:600;font-size:17px}
+.qrtop span{flex:1}.qrtop .x{color:#111;font-size:26px}
+.qrs{flex:1;display:flex;overflow-x:auto;scroll-snap-type:x mandatory;-webkit-overflow-scrolling:touch}
+.qrs::-webkit-scrollbar{display:none}
+.qrslide{flex:0 0 100%;scroll-snap-align:center;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:12px}
+.qrslide img{max-width:100%;max-height:75vh;object-fit:contain}
+.qrlab{margin-top:10px;font-size:16px;color:#444}
+.qrdots{display:flex;justify-content:center;gap:8px;padding:10px 0 16px}
+.qrdots i{width:8px;height:8px;border-radius:4px;background:#ccc}.qrdots i.on{background:#111}
 </style>
 </head>
 <body>

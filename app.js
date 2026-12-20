@@ -313,6 +313,7 @@ function vHome() {
   const rec = tripRecords(tripsV());
   const mon = monthly(st.fs, f => f.total).map((m, i) => ({ ...m, v: m.v + monthly(cs, c => c.amount)[i].v }));
   return `
+  <button class="btn-w" data-act="showQR" style="margin-bottom:12px;padding:14px;font-size:17px;background:#fff;color:#111">▦ Show fuel QR</button>
   ${R.on ? `<div class="hint"><span class="rec"></span>Recording a trip. <a href="#" data-act="tab" data-v="trips">Open</a></div>` : ''}
   ${due.length ? `<div class="card"><h2>Due soon</h2>${due.map(x => `<div class="row"><div class="main"><div class="t">${esc(x.r.title)}</div><div class="sub">${esc(x.s.text)}</div></div><span class="pill ${x.s.cls}">${x.s.cls === 'bad' ? 'Overdue' : 'Soon'}</span></div>`).join('')}</div>` : ''}
   <div class="card"><h2>Fuel economy</h2><div class="grid">
@@ -337,6 +338,7 @@ function vFuel() {
   const eco = st.fs.filter(f => st.e.has(f.id)).slice(-20).map(f => ({ l: f.date.slice(5).replace('-', '/'), v: st.e.get(f.id).kmpl }));
   const price = st.fs.filter(f => f.litres && f.total).slice(-20).map(f => ({ l: f.date.slice(5).replace('-', '/'), v: f.total / f.litres }));
   return `
+  <button class="btn-w" data-act="showQR" style="margin-bottom:12px;padding:14px;font-size:17px;background:#fff;color:#111">▦ Show fuel QR</button>
   <div class="card"><div class="grid3">
     <div class="stat"><div class="v">${fmt(st.avg, 1)}</div><div class="l">avg km/L</div></div>
     <div class="stat"><div class="v">${fmt(st.best, 1)}</div><div class="l">best</div></div>
@@ -452,7 +454,7 @@ const chk = id => !!document.getElementById(id)?.checked;
 function editFill(id) {
   const f = S.fills.find(x => x.id === id) || { date: today(), odo: '', litres: '', total: '', full: true, missed: false, station: '', note: '' };
   const st = fuelStats();
-  sheet(id ? 'Edit fill-up' : 'Add fill-up', `
+  sheet(id ? 'Edit fill-up' : 'Add fill-up', `${id ? '' : '<button class="btn-w" data-act="showQR" style="background:#fff;color:#111;margin:4px 0 2px">▦ Show fuel QR</button>'}
     <div class="two"><div><label>Date</label><input type="date" id="fDate" value="${esc(f.date)}"></div>
     <div><label>Odometer (km)</label><input inputmode="numeric" id="fOdo" value="${esc(f.odo)}" placeholder="${st.lastOdo ? 'last ' + st.lastOdo : ''}"></div></div>
     <div class="two"><div><label>Litres</label><input inputmode="decimal" id="fL" value="${esc(f.litres)}"></div>
@@ -541,8 +543,64 @@ function editVeh(id) {
   sheet(id ? 'Vehicle' : 'Add vehicle', `
     <label>Name</label><input id="vN" value="${esc(v.name)}"><label>Number plate</label><input id="vP" value="${esc(v.plate || '')}">
     <label>Tank size (L)</label><input inputmode="decimal" id="vT" value="${esc(v.tank || '')}">
+    <label>QR codes and documents</label>
+    ${id ? `<div class="atts">${(v.atts || []).map(a => `<div class="att"><img data-att="${esc(a.id)}" alt=""><input value="${esc(a.label)}" data-attlabel="${esc(a.id)}" placeholder="Label"><button class="x" data-act="delAtt" data-id="${esc(a.id)}" data-veh="${esc(id)}">✕</button></div>`).join('')}</div>
+    <button class="btn-w" data-act="addAtt" data-id="${esc(id)}" style="margin-top:8px">＋ Add images (Fuel Pass QR, licence…)</button>
+    <p class="small muted">Shown full screen with "Show QR". Swipe between them at the pump. The first one shows first.</p>` : '<p class="small muted">Save the vehicle first, then add QR codes here.</p>'}
     <div class="btns" style="margin-top:16px"><button class="btn-p" style="flex:1" data-act="saveVeh" data-id="${esc(id || '')}">Save</button>
     ${id && S.vehicles.length > 1 ? `<button class="btn-d" data-act="delVeh" data-id="${esc(id)}">Delete</button>` : ''}</div>`);
+  loadThumbs($('#sheet'));
+  $('#sheet').querySelectorAll('[data-attlabel]').forEach(inp => inp.addEventListener('change', () => {
+    const a = (v.atts || []).find(x => x.id === inp.dataset.attlabel); if (a) { a.label = inp.value.trim(); save(); }
+  }));
+}
+// ---------- attachments (QR codes etc.) ----------
+async function loadThumbs(root) {
+  for (const img of root.querySelectorAll('img[data-att]')) { const d = await DB.get('att:' + img.dataset.att); if (d) img.src = d; }
+}
+function pickImages() {
+  return new Promise(res => {
+    const i = document.createElement('input'); i.type = 'file'; i.accept = 'image/*'; i.multiple = true;
+    i.style.cssText = 'position:absolute;left:-9999px;opacity:0'; document.body.appendChild(i);
+    i.addEventListener('change', () => { const fs = [...i.files]; i.remove(); res(fs); }); i.click();
+  });
+}
+function shrinkImage(file, max = 1600) {
+  return new Promise((res, rej) => {
+    const url = URL.createObjectURL(file), im = new Image();
+    im.onload = () => {
+      const sc = Math.min(1, max / Math.max(im.width, im.height)), c = document.createElement('canvas');
+      c.width = Math.round(im.width * sc); c.height = Math.round(im.height * sc);
+      const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(im, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url); res(c.toDataURL('image/jpeg', 0.92));
+    };
+    im.onerror = () => { URL.revokeObjectURL(url); rej(new Error('Could not read ' + file.name)); };
+    im.src = url;
+  });
+}
+async function addAtt(vid) {
+  const v = S.vehicles.find(x => x.id === vid); const files = await pickImages(); if (!files.length) return;
+  v.atts = v.atts || [];
+  for (const f of files) {
+    try {
+      const d = await shrinkImage(f), id = uid();
+      await DB.set('att:' + id, d);
+      v.atts.push({ id, label: v.atts.length ? 'Image ' + (v.atts.length + 1) : 'Fuel Pass QR' });
+    } catch (e) { toast(e.message, 3000); }
+  }
+  save(); editVeh(vid); toast(`Added ${files.length} image${files.length > 1 ? 's' : ''}`);
+}
+async function showQR() {
+  const v = veh(), atts = v.atts || [];
+  if (!atts.length) { toast('Add your Fuel Pass QR in More › Vehicles first', 3500); return; }
+  const ov = document.createElement('div'); ov.className = 'qrv';
+  ov.innerHTML = `<div class="qrtop"><span>${esc(v.name)}${v.plate ? ' · ' + esc(v.plate) : ''}</span><button class="x" data-qrclose>✕</button></div>
+    <div class="qrs">${atts.map(a => `<div class="qrslide"><img data-att="${esc(a.id)}" alt=""><div class="qrlab">${esc(a.label)}</div></div>`).join('')}</div>
+    ${atts.length > 1 ? `<div class="qrdots">${atts.map((a, i) => `<i class="${i ? '' : 'on'}"></i>`).join('')}</div>` : ''}`;
+  (dlg.open ? dlg : document.body).appendChild(ov); loadThumbs(ov);
+  const sc = ov.querySelector('.qrs');
+  sc.addEventListener('scroll', () => { const i = Math.round(sc.scrollLeft / sc.clientWidth); ov.querySelectorAll('.qrdots i').forEach((d, k) => d.classList.toggle('on', k === i)); });
+  ov.querySelector('[data-qrclose]').addEventListener('click', () => ov.remove());
 }
 async function showTrip(id) {
   const t = S.trips.find(x => x.id === id); if (!t) return;
@@ -586,16 +644,19 @@ function pickFile(accept) {
 async function exportJson() {
   const trips = {};
   for (const t of S.trips) trips[t.id] = await DB.get('trip:' + t.id);
-  download(new Blob([JSON.stringify({ app: 'drivelog', exported: new Date().toISOString(), state: S, trips })], { type: 'application/json' }), `drivelog-backup-${today()}.json`);
+  const atts = {};
+  for (const v of S.vehicles) for (const a of v.atts || []) atts[a.id] = await DB.get('att:' + a.id);
+  download(new Blob([JSON.stringify({ app: 'drivelog', exported: new Date().toISOString(), state: S, trips, atts })], { type: 'application/json' }), `drivelog-backup-${today()}.json`);
 }
 async function importJson() {
-  const f = await pickFile('.json,application/json'); if (!f) return;
+  const f = await pickFile('.json,application/json,text/plain,*/*'); if (!f) return;
   try {
     const d = JSON.parse(await f.text());
     if (d.app !== 'drivelog' || !d.state) throw new Error('Not a Drivelog backup');
     if (!confirm('Replace everything on this phone with this backup?')) return;
     S = { ...DEFAULT(), ...d.state };
     for (const [k, v] of Object.entries(d.trips || {})) if (v) await DB.set('trip:' + k, v);
+    for (const [k, v] of Object.entries(d.atts || {})) if (v) await DB.set('att:' + k, v);
     await DB.set('state', S); render(); toast('Backup restored');
   } catch (e) { toast('Restore failed: ' + e.message, 4000); }
 }
@@ -790,6 +851,12 @@ const ACT = {
   icsRem: el => icsFor(S.reminders.find(x => x.id === el.dataset.id)),
   delRem: el => { S.reminders = S.reminders.filter(x => x.id !== el.dataset.id); save(); closeSheet(); render(); },
   editVeh: el => editVeh(el.dataset.id),
+  addAtt: el => addAtt(el.dataset.id), showQR: () => showQR(),
+  delAtt: async el => {
+    if (!confirm('Remove this image?')) return;
+    const v = S.vehicles.find(x => x.id === el.dataset.veh); v.atts = (v.atts || []).filter(a => a.id !== el.dataset.id);
+    await DB.del('att:' + el.dataset.id); save(); editVeh(v.id);
+  },
   saveVeh: el => {
     const id = el.dataset.id, rec = { name: val('vN') || 'Car', plate: val('vP'), tank: num(val('vT')) };
     if (id) Object.assign(S.vehicles.find(v => v.id === id), rec); else { const n = { id: uid(), ...rec }; S.vehicles.push(n); S.activeVeh = n.id; }
@@ -820,7 +887,7 @@ $('#fab').addEventListener('click', () => {
 $('#vehSel').addEventListener('change', e => { S.activeVeh = e.target.value; save(); render(); });
 
 // ---------- boot ----------
-const VERSION = '1.7';
+const VERSION = '1.8';
 (async () => {
   try { const s = await DB.get('state'); if (s) S = { ...DEFAULT(), ...s, settings: { ...DEFAULT().settings, ...(s.settings || {}) } }; } catch (e) { toast('Storage error: ' + e.message); }
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { }
