@@ -626,26 +626,55 @@ async function importFuelio() {
     if (!log && !costs) throw new Error('No "## Log" section found. Is this a Fuelio CSV?');
     const v = veh().id; let nf = 0, nc = 0;
     const seen = new Set(S.fills.filter(x => x.veh === v).map(x => x.date + '|' + x.odo));
+    let fixed = 0, nr = 0;
+    const vs = secs.vehicle;
+    if (vs && vs.rows[0]) {
+      const vh = vs.head, r0 = vs.rows[0], cur = veh();
+      const g = n => { const i = col(vh, n); return i >= 0 ? (r0[i] || '').trim() : ''; };
+      if (!cur.plate && g('plate')) cur.plate = g('plate');
+      const tank = num(g('tank1capacity')); if (tank) cur.tank = tank;
+      if (cur.name === 'Toyota Vitz' && g('make')) cur.name = [g('make'), g('model'), g('year')].filter(Boolean).join(' ');
+    }
     if (log) {
       const h = log.head, iD = col(h, 'data', 'date'), iO = col(h, 'odo'), iF = col(h, 'fuel'), iFull = col(h, 'full'), iP = col(h, 'price'), iC = col(h, 'city'), iN = col(h, 'notes'), iM = col(h, 'missed'), iVP = col(h, 'volumeprice');
       for (const r of log.rows) {
         const odo = num(r[iO]), litres = num(r[iF]); if (!odo || !litres) continue;
         const date = fdate(r[iD]); if (seen.has(date + '|' + odo)) continue;
-        let total = num(r[iP]); if (!total && iVP >= 0 && num(r[iVP])) total = num(r[iVP]) * litres;
-        S.fills.push({ id: uid(), veh: v, date, odo, litres, total, full: r[iFull] !== '0', missed: iM >= 0 && r[iM] === '1', station: iC >= 0 ? r[iC] : '', note: iN >= 0 ? r[iN] : '' }); nf++;
+        let total = num(r[iP]); const vp = iVP >= 0 ? num(r[iVP]) : null;
+        if (!total && vp) total = vp * litres;
+        // Fuelio sometimes stores the price per litre in the total column (e.g. 398 for 30 L): fix it
+        if (total && total / litres < 50 && total >= 50) { total = total * litres; fixed++; }
+        if (total) total = Math.round(total * 100) / 100;
+        // Fuelio Full: 1 = full tank, 0 or 2 = partial
+        S.fills.push({ id: uid(), veh: v, date, odo, litres: Math.round(litres * 1000) / 1000, total, full: (r[iFull] || '').trim() === '1', missed: iM >= 0 && r[iM] === '1', station: iC >= 0 ? r[iC] : '', note: iN >= 0 ? r[iN] : '' }); nf++;
       }
     }
     if (costs) {
       const catMap = {};
-      if (cats) { const ci = col(cats.head, 'costtypeid'), cn = col(cats.head, 'name'); cats.rows.forEach(r => catMap[r[ci]] = r[cn]); }
-      const h = costs.head, iT = col(h, 'costtitle', 'title'), iD = col(h, 'date'), iO = col(h, 'odo'), iCT = col(h, 'costtypeid'), iN = col(h, 'notes'), iA = col(h, 'cost'), iTpl = col(h, 'istemplate'), iInc = col(h, 'isincome');
+      if (cats) { const ci = col(cats.head, 'costtypeid'), cn = col(cats.head, 'name'); cats.rows.forEach(r => catMap[r[ci]] = (r[cn] || '').replace(/\uFEFF/g, '').trim()); }
+      const h = costs.head, iT = col(h, 'costtitle', 'title'), iD = col(h, 'date'), iO = col(h, 'odo'), iCT = col(h, 'costtypeid'), iN = col(h, 'notes'), iA = col(h, 'cost'), iTpl = col(h, 'istemplate'), iInc = col(h, 'isincome'),
+        iRO = col(h, 'remindodo'), iRD = col(h, 'reminddate'), iRpO = col(h, 'repeatodo'), iRpM = col(h, 'repeatmonths');
+      const haveCost = new Set(S.costs.filter(x => x.veh === v).map(x => x.date + '|' + x.title + '|' + x.amount));
+      const haveRem = new Set(S.reminders.filter(x => x.veh === v).map(x => x.title));
       for (const r of costs.rows) {
         if (iTpl >= 0 && r[iTpl] === '1') continue;
-        const amount = num(r[iA]); if (amount == null) continue;
-        S.costs.push({ id: uid(), veh: v, date: fdate(r[iD]), odo: num(r[iO]), cat: catMap[r[iCT]] || 'Other', title: r[iT] || '', amount: iInc >= 0 && r[iInc] === '1' ? -amount : amount, note: iN >= 0 ? r[iN] : '' }); nc++;
+        const title = (r[iT] || '').trim(), cat = catMap[r[iCT]] || 'Other';
+        const amount = num(r[iA]);
+        const rOdo = iRO >= 0 ? num(r[iRO]) : null, rDate = iRD >= 0 ? fdate(r[iRD]) : '';
+        const hasDate = rDate && rDate > '2015-01-01';
+        if ((rOdo && rOdo > 0) || hasDate) {
+          const t = !title ? cat : title.length < 10 && !title.toLowerCase().includes(cat.toLowerCase()) ? `${cat} ${title.toLowerCase()}` : title;
+          if (!haveRem.has(t)) {
+            S.reminders.push({ id: uid(), veh: v, title: t, dueDate: hasDate ? rDate : '', dueOdo: rOdo > 0 ? rOdo : null, everyKm: num(r[iRpO]) || null, everyMonths: num(r[iRpM]) || null, done: false });
+            haveRem.add(t); nr++;
+          }
+        }
+        if (!amount) continue;
+        const date = fdate(r[iD]); if (haveCost.has(date + '|' + title + '|' + amount)) continue;
+        S.costs.push({ id: uid(), veh: v, date, odo: num(r[iO]) || null, cat, title, amount: iInc >= 0 && r[iInc] === '1' ? -amount : amount, note: iN >= 0 ? r[iN] : '' }); nc++;
       }
     }
-    save(); render(); toast(`Imported ${nf} fill-ups and ${nc} costs`, 4000);
+    save(); render(); toast(`Imported ${nf} fill-ups, ${nc} costs and ${nr} reminders` + (fixed ? `. Fixed ${fixed} fill-up where Fuelio had the litre price as the total.` : ''), 6000);
   } catch (e) { toast('Import failed: ' + e.message, 5000); }
 }
 function csvOut(rows) { return rows.map(r => r.map(x => { x = x == null ? '' : String(x); return /[",\n]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x; }).join(',')).join('\n'); }
@@ -705,7 +734,7 @@ $('#fab').addEventListener('click', () => {
 $('#vehSel').addEventListener('change', e => { S.activeVeh = e.target.value; save(); render(); });
 
 // ---------- boot ----------
-const VERSION = '1.0';
+const VERSION = '1.1';
 (async () => {
   try { const s = await DB.get('state'); if (s) S = { ...DEFAULT(), ...s, settings: { ...DEFAULT().settings, ...(s.settings || {}) } }; } catch (e) { toast('Storage error: ' + e.message); }
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { }
