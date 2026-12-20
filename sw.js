@@ -1,4 +1,4 @@
-const CACHE = 'drivelog-v1.12';
+const CACHE = 'drivelog-v1.13';
 const CORE = ['./', 'index.html', 'app.js', 'manifest.webmanifest', 'vendor/leaflet.js', 'vendor/leaflet.css', 'icon-180.png', 'icon-192.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(CORE)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('drivelog-') && k !== CACHE && k !== 'drivelog-tiles').map(k => caches.delete(k)))).then(() => self.clients.claim())); });

@@ -460,8 +460,18 @@ function vMore() {
 
 // ---------- sheets (forms) ----------
 const dlg = $('#dlg');
+// number fields: thousand separators for money, fixed decimals for litres and price
+function fmtNum(v, kind) {
+  if (v == null || v === '' || !isFinite(v)) return '';
+  const d = kind === 'money' ? (Math.round(v * 100) % 100 ? 2 : 0) : +kind;
+  return Number(v).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+}
+function fmtFields(root) { root.querySelectorAll('[data-fmt]').forEach(el => { if (el !== document.activeElement) el.value = fmtNum(num(el.value), el.dataset.fmt); }); }
+document.addEventListener('focusout', e => { const el = e.target; if (el.dataset && el.dataset.fmt) el.value = fmtNum(num(el.value), el.dataset.fmt); });
+document.addEventListener('focusin', e => { const el = e.target; if (el.dataset && el.dataset.fmt === 'money' && el.value) { el.value = el.value.replace(/,/g, ''); } });
 function sheet(title, html) {
   $('#sheet').innerHTML = `<h3><span>${esc(title)}</span><button class="x" data-act="close">✕</button></h3>${html}`;
+  setTimeout(() => fmtFields($('#sheet')));
   if (!dlg.open) dlg.showModal();
 }
 function closeSheet() { if (dlg.open) dlg.close(); }
@@ -475,9 +485,9 @@ function editFill(id) {
   sheet(id ? 'Edit fill-up' : 'Add fill-up', `${id ? '' : '<button class="btn-w" data-act="showQR" style="background:#fff;color:#111;margin:4px 0 2px">▦ Show fuel QR</button>'}
     <div class="two"><div><label>Date</label><input type="date" id="fDate" value="${esc(f.date)}"></div>
     <div><label>Odometer (km)</label><input inputmode="numeric" id="fOdo" value="${esc(f.odo)}" placeholder="${st.lastOdo ? 'last ' + st.lastOdo : ''}"></div></div>
-    <div class="two"><div><label>Litres</label><input inputmode="decimal" id="fL" value="${esc(f.litres)}"></div>
-    <div><label>Price per litre</label><input inputmode="decimal" id="fP" value="${f.litres && f.total ? (f.total / f.litres).toFixed(2) : st.lastPrice ? st.lastPrice.toFixed(0) : ''}"></div></div>
-    <label>Total paid (${esc(S.settings.currency)})</label><input inputmode="decimal" id="fT" value="${esc(f.total)}">
+    <div class="two"><div><label>Litres</label><input inputmode="decimal" data-fmt="2" id="fL" value="${esc(f.litres)}"></div>
+    <div><label>Price per litre</label><input inputmode="decimal" data-fmt="2" id="fP" value="${f.litres && f.total ? (f.total / f.litres).toFixed(2) : st.lastPrice ? st.lastPrice.toFixed(0) : ''}"></div></div>
+    <label>Total paid (${esc(S.settings.currency)})</label><input inputmode="decimal" data-fmt="money" id="fT" value="${esc(f.total)}">
     <div class="small muted" style="margin-top:4px">Fill any two of litres, price and total; the third is worked out.</div>
     <label class="chk"><input type="checkbox" id="fFull" ${f.full ? 'checked' : ''}> Full tank</label>
     <label class="chk"><input type="checkbox" id="fMiss" ${f.missed ? 'checked' : ''}> I missed logging the previous fill-up</label>
@@ -498,8 +508,8 @@ function editFill(id) {
   T.addEventListener('input', () => syncPay()); L_.addEventListener('input', () => setTimeout(syncPay)); P.addEventListener('input', () => setTimeout(syncPay));
   const calc = src => () => {
     const l = num(L_.value), p = num(P.value), t = num(T.value);
-    if (src !== 'T' && l && p) T.value = Math.round(l * p);
-    else if (src === 'T' && t && p) L_.value = (t / p).toFixed(2);
+    if (src !== 'T' && l && p) T.value = fmtNum(Math.round(l * p * 100) / 100, 'money');
+    else if (src === 'T' && t && p) L_.value = fmtNum(t / p, '2');
   };
   L_.addEventListener('input', calc('L')); P.addEventListener('input', calc('P')); T.addEventListener('input', calc('T'));
 }
@@ -552,13 +562,14 @@ function defaultPm() { const c = S.pms.find(m => m.type === 'card' && m.fuel); r
 function pmOptions(sel) { return `<option value="">Not recorded</option>` + S.pms.map(m => `<option value="${esc(m.id)}"${m.id === sel ? ' selected' : ''}>${esc(m.name)}${m.type === 'card' && m.avail != null ? ' (' + fmt(m.avail) + ')' : ''}</option>`).join(''); }
 function syncPay() {
   const t = num(val('fT')) || 0;
-  if (PAY.length === 1) { PAY[0].amount = Math.round(t * 100) / 100; const a = document.querySelector('[data-payamt="0"]'); if (a) a.value = PAY[0].amount || ''; }
-  else if (PAY.length > 1) { const rest = t - PAY.slice(0, -1).reduce((a, p) => a + (p.amount || 0), 0); PAY[PAY.length - 1].amount = Math.max(0, Math.round(rest * 100) / 100); const a = document.querySelector(`[data-payamt="${PAY.length - 1}"]`); if (a) a.value = PAY[PAY.length - 1].amount || ''; }
+  if (PAY.length === 1) { PAY[0].amount = Math.round(t * 100) / 100; const a = document.querySelector('[data-payamt="0"]'); if (a) a.value = fmtNum(PAY[0].amount, 'money'); }
+  else if (PAY.length > 1) { const rest = t - PAY.slice(0, -1).reduce((a, p) => a + (p.amount || 0), 0); PAY[PAY.length - 1].amount = Math.max(0, Math.round(rest * 100) / 100); const a = document.querySelector(`[data-payamt="${PAY.length - 1}"]`); if (a) a.value = fmtNum(PAY[PAY.length - 1].amount, 'money'); }
   payInfo();
 }
 function renderPays() {
   const box = $('#pays'); if (!box) return;
-  box.innerHTML = PAY.map((p, i) => `<div style="display:flex;gap:6px;margin-top:${i ? 6 : 0}px"><select data-paypm="${i}" style="flex:1.4">${pmOptions(p.pm)}</select><input inputmode="decimal" data-payamt="${i}" value="${p.amount || ''}" style="flex:1" placeholder="Amount">${PAY.length > 1 ? `<button class="x" data-act="rmPay" data-i="${i}">✕</button>` : ''}</div>`).join('');
+  box.innerHTML = PAY.map((p, i) => `<div style="display:flex;gap:6px;margin-top:${i ? 6 : 0}px"><select data-paypm="${i}" style="flex:1.4">${pmOptions(p.pm)}</select><input inputmode="decimal" data-fmt="money" data-payamt="${i}" value="${p.amount || ''}" style="flex:1" placeholder="Amount">${PAY.length > 1 ? `<button class="x" data-act="rmPay" data-i="${i}">✕</button>` : ''}</div>`).join('');
+  fmtFields(box);
   box.querySelectorAll('[data-paypm]').forEach(el => el.addEventListener('change', () => { PAY[+el.dataset.paypm].pm = el.value; payInfo(); }));
   box.querySelectorAll('[data-payamt]').forEach(el => el.addEventListener('input', () => { PAY[+el.dataset.payamt].amount = num(el.value) || 0; if (+el.dataset.payamt < PAY.length - 1) syncPay(); else payInfo(); }));
   payInfo();
@@ -628,13 +639,13 @@ function editPm(id, preset) {
   const card = m.type !== 'cash';
   sheet(id ? m.name : 'Add card', `
     <label>Name</label><input id="pmN" value="${esc(m.name)}" placeholder="e.g. DFCC Lanka IOC Mastercard">
-    ${card ? `<div class="two"><div><label>Credit limit</label><input inputmode="decimal" id="pmL" value="${esc(m.limit ?? '')}"></div>
-    <div><label>Available now</label><input inputmode="decimal" id="pmA" value="${esc(m.avail ?? '')}"></div></div>
+    ${card ? `<div class="two"><div><label>Credit limit</label><input inputmode="decimal" data-fmt="money" id="pmL" value="${esc(m.limit ?? '')}"></div>
+    <div><label>Available now</label><input inputmode="decimal" data-fmt="money" id="pmA" value="${esc(m.avail ?? '')}"></div></div>
     <div class="small muted" style="margin-top:4px">${m.availAt ? 'Last updated ' + dstr(m.availAt) + '. ' : ''}Copy "available balance" from your banking app.</div>
     <div class="two"><div><label>Statement date (day)</label><input inputmode="numeric" id="pmD" value="${esc(m.stmtDay ?? '')}" placeholder="e.g. 25"></div>
     <div><label>Fuel surcharge %</label><input inputmode="decimal" id="pmS" value="${esc(m.sur ?? '')}" placeholder="e.g. 1"></div></div>
     <div class="two"><div><label>Fuel cashback %</label><input inputmode="decimal" id="pmC" value="${esc(m.cb ?? '')}"></div>
-    <div><label>Cap per statement</label><input inputmode="decimal" id="pmCap" value="${esc(m.cap ?? '')}" placeholder="no cap"></div></div>
+    <div><label>Cap per statement</label><input inputmode="decimal" data-fmt="money" id="pmCap" value="${esc(m.cap ?? '')}" placeholder="no cap"></div></div>
     <div class="two"><div><label>Only at stations named</label><input id="pmB" value="${esc(m.brands || '')}" placeholder="e.g. IOC (blank = all)"></div>
     <div><label>Other spend cashback %</label><input inputmode="decimal" id="pmO" value="${esc(m.cbOther ?? '')}"></div></div>
     <label class="chk"><input type="checkbox" id="pmF" ${m.fuel ? 'checked' : ''}> My usual fuel card (picked first for fill-ups)</label>
@@ -695,7 +706,7 @@ function editCost(id) {
   sheet(id ? 'Edit cost' : 'Add cost', `
     <label>Category</label><select id="cCat">${COST_CATS.map(k => `<option${k === c.cat ? ' selected' : ''}>${esc(k)}</option>`).join('')}${COST_CATS.includes(c.cat) ? '' : `<option selected>${esc(c.cat)}</option>`}</select>
     <label>Title</label><input id="cTitle" value="${esc(c.title)}" placeholder="e.g. Oil + filter change">
-    <div class="two"><div><label>Amount (${esc(S.settings.currency)})</label><input inputmode="decimal" id="cAmt" value="${esc(c.amount)}"></div>
+    <div class="two"><div><label>Amount (${esc(S.settings.currency)})</label><input inputmode="decimal" data-fmt="money" id="cAmt" value="${esc(c.amount)}"></div>
     <div><label>Date</label><input type="date" id="cDate" value="${esc(c.date)}"></div></div>
     <label>Odometer (km, optional)</label><input inputmode="numeric" id="cOdo" value="${esc(c.odo || '')}">
     <label>Paid with</label><select id="cPm">${pmOptions(c.pays ? c.pays[0].pm : id ? '' : (S.settings.lastCostPm || 'cash'))}</select>
@@ -1115,7 +1126,7 @@ matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { i
 $('#vehSel').addEventListener('change', e => { S.activeVeh = e.target.value; save(); render(); });
 
 // ---------- boot ----------
-const VERSION = '1.12';
+const VERSION = '1.13';
 (async () => {
   try { const s = await DB.get('state'); if (s) S = { ...DEFAULT(), ...s, pms: s.pms || DEFAULT().pms, settings: { ...DEFAULT().settings, ...(s.settings || {}) } }; } catch (e) { toast('Storage error: ' + e.message); }
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { }
