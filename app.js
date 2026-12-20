@@ -35,6 +35,7 @@ const DEFAULT = () => ({
   vehicles: [{ id: 'v1', name: 'Toyota Vitz', tank: 42 }],
   activeVeh: 'v1',
   fills: [], costs: [], reminders: [], trips: [],
+  pms: [{ id: 'cash', name: 'Cash', type: 'cash' }],
   settings: { currency: 'LKR', name: '' },
 });
 let S = DEFAULT();
@@ -305,7 +306,7 @@ function render() {
   if (TAB === 'trips' && R.on) mountLiveMap();
 }
 function vHome() {
-  const st = fuelStats(), cs = costsV(), rems = S.reminders.filter(r => r.veh === veh().id && !r.done);
+  const st = fuelStats(), cs = costsV(), rems = S.reminders.filter(r => (r.veh === veh().id || r.veh === '*') && !r.done);
   const due = rems.map(r => ({ r, s: remStatus(r) })).filter(x => x.s.cls !== 'good');
   const yr = new Date().getFullYear() + '';
   const yrFuel = st.fs.filter(f => f.date.startsWith(yr)).reduce((a, f) => a + (f.total || 0), 0);
@@ -316,6 +317,7 @@ function vHome() {
   <button class="btn-w" data-act="showQR" style="margin-bottom:12px;padding:14px;font-size:17px;background:#fff;color:#111">▦ Show fuel QR</button>
   ${R.on ? `<div class="hint"><span class="rec"></span>Recording a trip. <a href="#" data-act="tab" data-v="trips">Open</a></div>` : ''}
   ${due.length ? `<div class="card"><h2>Due soon</h2>${due.map(x => `<div class="row"><div class="main"><div class="t">${esc(x.r.title)}</div><div class="sub">${esc(x.s.text)}</div></div><span class="pill ${x.s.cls}">${x.s.cls === 'bad' ? 'Overdue' : 'Soon'}</span></div>`).join('')}</div>` : ''}
+  ${S.pms.some(m => m.type === 'card' && m.avail != null) ? `<div class="card"><h2>Card balances</h2>${S.pms.filter(m => m.type === 'card' && m.avail != null).map(m => `<div class="row" data-act="editPm" data-id="${esc(m.id)}"><div class="main"><div class="t">${esc(m.name)}</div><div class="sub">updated ${dstr(m.availAt)}${m.limit ? ' · limit ' + money(m.limit) : ''}</div></div><div class="amt">${money(m.avail)}</div></div>`).join('')}</div>` : ''}
   <div class="card"><h2>Fuel economy</h2><div class="grid">
     <div class="stat"><div class="v">${fmt(st.avg, 1)}</div><div class="l">avg km/L</div></div>
     <div class="stat"><div class="v">${fmt(st.last, 1)}</div><div class="l">last km/L</div></div>
@@ -348,10 +350,11 @@ function vFuel() {
     <div class="stat"><div class="v">${fmt(st.lastPrice)}</div><div class="l">last price/L</div></div>
   </div></div>
   <div class="card"><h2>km/L trend</h2>${line(eco)}</div>
+  ${payCard()}
   <div class="card"><h2>Price per litre</h2>${line(price, { color: 'var(--warn)', d: 0 })}</div>
   <div class="card"><h2>Fill-ups</h2>${list.length ? list.map(f => {
     const e = st.e.get(f.id);
-    return `<div class="row" data-act="editFill" data-id="${esc(f.id)}"><div class="main"><div class="t">${dstr(f.date)}</div><div class="sub">${fmt(f.odo)} km · ${fmt(f.litres, 2)} L${f.full ? '' : ' · partial'}${f.missed ? ' · missed before' : ''}${f.station ? ' · ' + esc(f.station) : ''}</div></div><div class="amt">${money(f.total)}<small>${e ? fmt(e.kmpl, 1) + ' km/L' : '&nbsp;'}</small></div></div>`;
+    return `<div class="row" data-act="editFill" data-id="${esc(f.id)}"><div class="main"><div class="t">${dstr(f.date)}</div><div class="sub">${fmt(f.odo)} km · ${fmt(f.litres, 2)} L${f.full ? '' : ' · partial'}${f.missed ? ' · missed before' : ''}${f.station ? ' · ' + esc(f.station) : ''}${f.pays ? ' · ' + esc(f.pays.map(p => pmById(p.pm)?.name.split(' ').slice(0, 2).join(' ') || '').join(' + ')) : ''}</div></div><div class="amt">${money(f.total)}<small>${e ? fmt(e.kmpl, 1) + ' km/L' : '&nbsp;'}</small></div></div>`;
   }).join('') : '<div class="empty">No fill-ups yet</div>'}</div>`;
 }
 function vCosts() {
@@ -399,6 +402,17 @@ function vTrips() {
   return `<button class="btn-g btn-w" data-act="startTrip" style="margin-bottom:12px;padding:15px;font-size:17px">● Start trip</button>
     <div class="seg">${[['list', 'Trips'], ['records', 'Records'], ['badges', 'Badges']].map(([k, l]) => `<button data-act="sub" data-k="trips" data-v="${k}" class="${seg === k ? 'on' : ''}">${l}</button>`).join('')}</div>${body}`;
 }
+function payCard() {
+  const yr = new Date().getFullYear() + '', rep = payReport(yr);
+  if (!rep.some(r => r.name !== 'Not recorded')) return '';
+  const cards = S.pms.filter(m => m.type === 'card' && m.cap);
+  const cbm = cashbackMap(), cyc = cards.map(m => {
+    const k = cycleKey(m, today()); let sum = 0;
+    for (const f of S.fills) if (f.pays && f.pays.some(p => p.pm === m.id) && cycleKey(m, f.date) === k) sum += cbm.get(f.id + '|' + m.id) || 0;
+    return `<div class="small muted" style="margin-top:6px">${esc(m.name)} cashback this statement: ${money(sum)} of ${money(m.cap)} cap</div>`;
+  }).join('');
+  return `<div class="card"><h2>Paid with, ${yr}</h2>${rep.map(r => `<div class="row"><div class="main"><div class="t">${esc(r.name)}</div><div class="sub">${r.cb ? 'cashback ' + money(r.cb) : ''}${r.cb && r.sur ? ' · ' : ''}${r.sur ? 'surcharge ' + money(r.sur) : ''}${r.cb || r.sur ? ' · net ' + money(r.net) : ''}</div></div><div class="amt">${money(r.spent)}</div></div>`).join('')}${cyc}</div>`;
+}
 function weekly(ts) {
   const out = [], now = new Date(); now.setHours(0, 0, 0, 0);
   const monday = new Date(now); monday.setDate(now.getDate() - ((now.getDay() + 6) % 7));
@@ -419,8 +433,12 @@ function vMore() {
   const seg = SUB.more || 'rem';
   let body = '';
   if (seg === 'rem') {
-    const rs = S.reminders.filter(r => r.veh === veh().id).sort((a, b) => (a.done - b.done));
+    const rs = S.reminders.filter(r => r.veh === veh().id || r.veh === '*').sort((a, b) => (a.done - b.done));
     body = `<div class="card"><h2>Reminders</h2>${rs.length ? rs.map(r => { const s = remStatus(r); return `<div class="row" data-act="editRem" data-id="${esc(r.id)}"><div class="main"><div class="t" style="${r.done ? 'text-decoration:line-through;color:var(--muted)' : ''}">${esc(r.title)}</div><div class="sub">${r.dueDate ? dstr(r.dueDate) : ''}${r.dueDate && r.dueOdo ? ' or ' : ''}${r.dueOdo ? fmt(r.dueOdo) + ' km' : ''}${r.everyMonths || r.everyKm ? ' · repeats' : ''}</div></div>${r.done ? '<span class="pill">Done</span>' : `<span class="pill ${s.cls}">${esc(s.text)}</span>`}</div>`; }).join('') : '<div class="empty">No reminders. Tap + for oil change, revenue licence, insurance renewal…</div>'}</div>`;
+  } else if (seg === 'pay') {
+    body = `<div class="card"><h2>Payment methods</h2>${S.pms.map(m => `<div class="row" data-act="editPm" data-id="${esc(m.id)}"><div class="main"><div class="t">${esc(m.name)}</div><div class="sub">${m.type === 'card' ? `${m.cb ? fmt(m.cb, 1) + '% cashback' + (m.brands ? ' at ' + esc(m.brands) : '') : 'no cashback'}${m.sur ? ' · ' + fmt(m.sur, 1) + '% surcharge' : ''}` : 'Cash'}</div></div>${m.type === 'card' && m.avail != null ? `<div class="amt">${money(m.avail)}<small>${m.availAt ? 'set ' + dstr(m.availAt) : ''}</small></div>` : ''}</div>`).join('')}
+      <div class="btns" style="margin-top:10px"><button style="flex:1" data-act="editPm">Add card</button><button data-act="presetIoc">Add DFCC IOC card</button></div></div>
+      <p class="small muted" style="padding:0 4px">Available balances go down when you pay a fill-up or cost by card. Update them from your banking app when the monthly reminder comes up.</p>`;
   } else if (seg === 'veh') {
     body = `<div class="card"><h2>Vehicles</h2>${S.vehicles.map(v => `<div class="row" data-act="editVeh" data-id="${esc(v.id)}"><div class="main"><div class="t">${esc(v.name)}</div><div class="sub">${v.plate ? esc(v.plate) + ' · ' : ''}tank ${fmt(v.tank)} L</div></div>${v.id === veh().id ? '<span class="pill good">Active</span>' : ''}</div>`).join('')}
       <button class="btn-w" data-act="editVeh" style="margin-top:10px">Add vehicle</button></div>
@@ -437,7 +455,7 @@ function vMore() {
       <div class="card"><h2>About</h2><p class="small muted">Drivelog ${VERSION}. Maps © OpenStreetMap contributors, © CARTO. ${navigator.standalone ? 'Running from the Home Screen.' : 'Tip: in Safari tap Share › Add to Home Screen.'}</p>
       <div class="btns"><button data-act="checkUpdate">Check for update</button><button class="btn-d" data-act="wipe">Erase all data</button></div></div>`;
   }
-  return `<div class="seg">${[['rem', 'Reminders'], ['veh', 'Vehicles'], ['data', 'Data']].map(([k, l]) => `<button data-act="sub" data-k="more" data-v="${k}" class="${seg === k ? 'on' : ''}">${l}</button>`).join('')}</div>${body}`;
+  return `<div class="seg">${[['rem', 'Reminders'], ['pay', 'Cards'], ['veh', 'Vehicles'], ['data', 'Data']].map(([k, l]) => `<button data-act="sub" data-k="more" data-v="${k}" class="${seg === k ? 'on' : ''}">${l}</button>`).join('')}</div>${body}`;
 }
 
 // ---------- sheets (forms) ----------
@@ -466,10 +484,18 @@ function editFill(id) {
     <label>Station</label><div style="display:flex;gap:8px"><input id="fSt" value="${esc(f.station)}" placeholder="e.g. Ceypetco Nugegoda"><button data-act="locStation" style="flex:none" aria-label="Use my location">📍</button></div>
     <input type="hidden" id="fLat" value="${esc(f.lat ?? '')}"><input type="hidden" id="fLon" value="${esc(f.lon ?? '')}">
     <div id="stChips" class="chips"></div>
+    <label>Paid with</label><div id="pays"></div>
+    <div class="btns" style="margin-top:6px"><button data-act="addPay" style="flex:1">＋ Split with another method</button></div>
+    <div id="payInfo" class="small" style="margin-top:6px"></div>
     <label>Note</label><input id="fN" value="${esc(f.note)}">
     <div class="btns" style="margin-top:16px"><button class="btn-p" style="flex:1" data-act="saveFill" data-id="${esc(id || '')}">Save</button>${id ? `<button class="btn-d" data-act="delFill" data-id="${esc(id)}">Delete</button>` : ''}</div>`);
   if (!id) findStations(true);
+  PAY = f.pays ? f.pays.map(x => ({ ...x })) : id ? [] : [{ pm: S.settings.lastPm || defaultPm(), amount: num(f.total) || 0 }];
+  if (!PAY.length) PAY = [{ pm: '', amount: num(f.total) || 0 }];
+  PAY_OLD = f.pays || null;
+  renderPays();
   const L_ = $('#fL'), P = $('#fP'), T = $('#fT');
+  T.addEventListener('input', () => syncPay()); L_.addEventListener('input', () => setTimeout(syncPay)); P.addEventListener('input', () => setTimeout(syncPay));
   const calc = src => () => {
     const l = num(L_.value), p = num(P.value), t = num(T.value);
     if (src !== 'T' && l && p) T.value = Math.round(l * p);
@@ -517,6 +543,137 @@ async function findStations(auto) {
   const fst = $('#fSt'); if (fst && !fst.value && list[0].d < 250) { fst.value = list[0].name; box.firstElementChild.classList.add('on'); }
 }
 
+// ---------- payment methods ----------
+let PAY = [], PAY_OLD = null;
+const pmById = id => S.pms.find(m => m.id === id);
+// next method for a split: a card not yet used with the most available, else cash
+function nextPm() { const used = PAY.map(p => p.pm); const c = S.pms.filter(m => !used.includes(m.id) && m.type === 'card').sort((a, b) => (b.avail ?? -1) - (a.avail ?? -1))[0]; return c ? c.id : (used.includes('cash') ? '' : 'cash'); }
+function defaultPm() { const c = S.pms.find(m => m.type === 'card' && m.fuel); return c ? c.id : 'cash'; }
+function pmOptions(sel) { return `<option value="">Not recorded</option>` + S.pms.map(m => `<option value="${esc(m.id)}"${m.id === sel ? ' selected' : ''}>${esc(m.name)}${m.type === 'card' && m.avail != null ? ' (' + fmt(m.avail) + ')' : ''}</option>`).join(''); }
+function syncPay() {
+  const t = num(val('fT')) || 0;
+  if (PAY.length === 1) { PAY[0].amount = Math.round(t * 100) / 100; const a = document.querySelector('[data-payamt="0"]'); if (a) a.value = PAY[0].amount || ''; }
+  else if (PAY.length > 1) { const rest = t - PAY.slice(0, -1).reduce((a, p) => a + (p.amount || 0), 0); PAY[PAY.length - 1].amount = Math.max(0, Math.round(rest * 100) / 100); const a = document.querySelector(`[data-payamt="${PAY.length - 1}"]`); if (a) a.value = PAY[PAY.length - 1].amount || ''; }
+  payInfo();
+}
+function renderPays() {
+  const box = $('#pays'); if (!box) return;
+  box.innerHTML = PAY.map((p, i) => `<div style="display:flex;gap:6px;margin-top:${i ? 6 : 0}px"><select data-paypm="${i}" style="flex:1.4">${pmOptions(p.pm)}</select><input inputmode="decimal" data-payamt="${i}" value="${p.amount || ''}" style="flex:1" placeholder="Amount">${PAY.length > 1 ? `<button class="x" data-act="rmPay" data-i="${i}">✕</button>` : ''}</div>`).join('');
+  box.querySelectorAll('[data-paypm]').forEach(el => el.addEventListener('change', () => { PAY[+el.dataset.paypm].pm = el.value; payInfo(); }));
+  box.querySelectorAll('[data-payamt]').forEach(el => el.addEventListener('input', () => { PAY[+el.dataset.payamt].amount = num(el.value) || 0; if (+el.dataset.payamt < PAY.length - 1) syncPay(); else payInfo(); }));
+  payInfo();
+}
+// balance a card would have before this entry (adds back what this entry already took when editing)
+function availBefore(pmId) {
+  const m = pmById(pmId); if (!m || m.avail == null) return null;
+  const back = (PAY_OLD || []).filter(p => p.pm === pmId).reduce((a, p) => a + (p.charged || p.amount || 0), 0);
+  return m.avail + back;
+}
+function payInfo() {
+  const el = $('#payInfo'); if (!el) return;
+  const lines = [], used = {};
+  PAY.forEach((p, i) => {
+    const m = pmById(p.pm); if (!m || m.type !== 'card') return;
+    const charge = (p.amount || 0) * (1 + (m.sur || 0) / 100);
+    used[m.id] = (used[m.id] || 0) + charge;
+    const av = availBefore(m.id);
+    if (av == null) { lines.push(`<span class="muted">${esc(m.name)}: balance not set</span>`); return; }
+    const left = av - used[m.id];
+    if (left < 0) lines.push(`<span style="color:var(--bad)">⚠ ${esc(m.name)} has only ${money(av)} available, ${money(-left)} short.</span> <a href="#" data-act="splitRest" data-i="${i}">Pay ${money(Math.floor(av / (1 + (m.sur || 0) / 100)))} on it and split the rest</a>`);
+    else lines.push(`<span class="muted">${esc(m.name)}: ${money(av)} available, ${money(left)} after this${m.sur ? ` (incl. ${fmt(m.sur, 1)}% surcharge)` : ''}</span>`);
+  });
+  const t = num(val('fT')) || 0, sum = PAY.reduce((a, p) => a + (p.amount || 0), 0);
+  if (PAY.length > 1 && Math.abs(sum - t) > 1) lines.push(`<span style="color:var(--warn)">Payments add up to ${money(sum)}, total is ${money(t)}</span>`);
+  el.innerHTML = lines.join('<br>');
+}
+function applyPays(pays, sign) {
+  for (const p of pays || []) { const m = pmById(p.pm); if (m && m.type === 'card' && m.avail != null) m.avail = Math.round((m.avail - sign * (p.charged || 0)) * 100) / 100; }
+}
+function finalPays(station) {
+  return PAY.filter(p => p.pm && p.amount > 0).map(p => { const m = pmById(p.pm) || {}; return { pm: p.pm, amount: p.amount, charged: Math.round(p.amount * (1 + (m.sur || 0) / 100) * 100) / 100 }; });
+}
+// statement cycle that a date falls in, for cashback caps
+function cycleKey(m, date) {
+  const d = new Date(date), sd = m.stmtDay || 1;
+  const k = d.getDate() > sd ? new Date(d.getFullYear(), d.getMonth(), 1) : new Date(d.getFullYear(), d.getMonth() - 1, 1);
+  return k.toISOString().slice(0, 7);
+}
+const brandOk = (m, station) => !m.brands || !station || m.brands.split(/[,/]/).some(b => b.trim() && station.toLowerCase().includes(b.trim().toLowerCase()));
+// cashback earned per (fill/cost, method), with the per-statement cap applied in date order
+function cashbackMap() {
+  const out = new Map(), used = {};
+  const items = [...S.fills.map(f => ({ ...f, kind: 'fill' })), ...S.costs.map(c => ({ ...c, kind: 'cost' }))].filter(x => x.pays).sort((a, b) => a.date.localeCompare(b.date));
+  for (const it of items) for (const p of it.pays) {
+    const m = pmById(p.pm); if (!m || !m.cb) continue;
+    if (it.kind === 'fill' && !brandOk(m, it.station)) continue;
+    if (it.kind === 'cost' && !m.cbOther) continue;
+    const rate = it.kind === 'fill' ? m.cb : m.cbOther, ck = m.id + '|' + cycleKey(m, it.date);
+    let cb = p.amount * rate / 100; if (m.cap && it.kind === 'fill') { cb = Math.min(cb, Math.max(0, m.cap - (used[ck] || 0))); used[ck] = (used[ck] || 0) + cb; }
+    out.set(it.id + '|' + m.id, cb);
+  }
+  return out;
+}
+function payReport(year) {
+  const cbm = cashbackMap(), rows = {};
+  const add = (it, kind) => { for (const p of it.pays || [{ pm: '', amount: kind === 'fill' ? it.total || 0 : it.amount || 0, charged: 0 }]) {
+    const k = p.pm || ''; const r = rows[k] = rows[k] || { spent: 0, cb: 0, sur: 0 };
+    r.spent += p.amount || 0; r.cb += cbm.get(it.id + '|' + p.pm) || 0; r.sur += Math.max(0, (p.charged || p.amount || 0) - (p.amount || 0));
+  } };
+  S.fills.filter(f => f.veh === veh().id && f.date.startsWith(year)).forEach(f => add(f, 'fill'));
+  S.costs.filter(c => c.veh === veh().id && c.date.startsWith(year)).forEach(c => add(c, 'cost'));
+  return Object.entries(rows).map(([k, r]) => ({ name: k ? (pmById(k)?.name || 'Deleted method') : 'Not recorded', ...r, net: r.cb - r.sur })).sort((a, b) => b.spent - a.spent);
+}
+function editPm(id, preset) {
+  const m = S.pms.find(x => x.id === id) || preset || { name: '', type: 'card', remind: true };
+  const card = m.type !== 'cash';
+  sheet(id ? m.name : 'Add card', `
+    <label>Name</label><input id="pmN" value="${esc(m.name)}" placeholder="e.g. DFCC Lanka IOC Mastercard">
+    ${card ? `<div class="two"><div><label>Credit limit</label><input inputmode="decimal" id="pmL" value="${esc(m.limit ?? '')}"></div>
+    <div><label>Available now</label><input inputmode="decimal" id="pmA" value="${esc(m.avail ?? '')}"></div></div>
+    <div class="small muted" style="margin-top:4px">${m.availAt ? 'Last updated ' + dstr(m.availAt) + '. ' : ''}Copy "available balance" from your banking app.</div>
+    <div class="two"><div><label>Statement date (day)</label><input inputmode="numeric" id="pmD" value="${esc(m.stmtDay ?? '')}" placeholder="e.g. 25"></div>
+    <div><label>Fuel surcharge %</label><input inputmode="decimal" id="pmS" value="${esc(m.sur ?? '')}" placeholder="e.g. 1"></div></div>
+    <div class="two"><div><label>Fuel cashback %</label><input inputmode="decimal" id="pmC" value="${esc(m.cb ?? '')}"></div>
+    <div><label>Cap per statement</label><input inputmode="decimal" id="pmCap" value="${esc(m.cap ?? '')}" placeholder="no cap"></div></div>
+    <div class="two"><div><label>Only at stations named</label><input id="pmB" value="${esc(m.brands || '')}" placeholder="e.g. IOC (blank = all)"></div>
+    <div><label>Other spend cashback %</label><input inputmode="decimal" id="pmO" value="${esc(m.cbOther ?? '')}"></div></div>
+    <label class="chk"><input type="checkbox" id="pmF" ${m.fuel ? 'checked' : ''}> My usual fuel card (picked first for fill-ups)</label>
+    <label class="chk"><input type="checkbox" id="pmR" ${m.remind !== false ? 'checked' : ''}> Remind me monthly to update the balance</label>` : '<p class="small muted">Cash has no balance to track.</p>'}
+    <div class="btns" style="margin-top:16px"><button class="btn-p" style="flex:1" data-act="savePm" data-id="${esc(id || '')}">Save</button>${id && id !== 'cash' ? `<button class="btn-d" data-act="delPm" data-id="${esc(id)}">Delete</button>` : ''}</div>`);
+}
+function nextStmt(day) {
+  const d = new Date(); d.setHours(0, 0, 0, 0);
+  let n = new Date(d.getFullYear(), d.getMonth(), day || d.getDate()); if (n <= d) n = new Date(d.getFullYear(), d.getMonth() + 1, day || d.getDate());
+  return n.toISOString().slice(0, 10);
+}
+function savePm(id) {
+  const name = val('pmN'); if (!name) return toast('Give it a name');
+  let m = S.pms.find(x => x.id === id);
+  if (!m) { m = { id: uid(), type: 'card' }; S.pms.push(m); }
+  m.name = name;
+  if (m.type === 'card') {
+    const av = num(val('pmA'));
+    if (av !== m.avail) { m.avail = av; m.availAt = today(); }
+    Object.assign(m, { limit: num(val('pmL')), stmtDay: num(val('pmD')), sur: num(val('pmS')), cb: num(val('pmC')), cap: num(val('pmCap')), brands: val('pmB'), cbOther: num(val('pmO')), fuel: chk('pmF'), remind: chk('pmR') });
+    if (m.fuel) S.pms.forEach(x => { if (x !== m) x.fuel = false; });
+    const r = S.reminders.find(x => x.pm === m.id && !x.done);
+    if (m.remind) {
+      const title = `Update ${m.name} balance`;
+      if (!r) S.reminders.push({ id: uid(), veh: '*', pm: m.id, title, dueDate: nextStmt(m.stmtDay ? m.stmtDay + 1 : null), everyMonths: 1, done: false });
+      else {
+        r.title = title;
+        // balance updated near or after the due date: tick this month off and schedule the next one
+        if (m.availAt === today() && new Date(r.dueDate) - new Date(today()) <= 5 * 864e5) {
+          r.done = true; const d = new Date(r.dueDate);
+          do d.setMonth(d.getMonth() + 1); while (d.toISOString().slice(0, 10) <= today());
+          S.reminders.push({ ...r, id: uid(), done: false, dueDate: d.toISOString().slice(0, 10) });
+        }
+      }
+    } else if (r) S.reminders = S.reminders.filter(x => x !== r);
+  }
+  save(); closeSheet(); render();
+}
+
 function saveFill(id) {
   let litres = num(val('fL')), total = num(val('fT')); const price = num(val('fP')), odo = num(val('fOdo'));
   if (!litres && total && price) litres = total / price;
@@ -524,7 +681,11 @@ function saveFill(id) {
   if (!odo || !litres) return toast('Odometer and litres are needed');
   const rec = { date: val('fDate') || today(), odo, litres: +litres.toFixed(2), total: total ? Math.round(total * 100) / 100 : null, full: chk('fFull'), missed: chk('fMiss'), station: val('fSt'), note: val('fN'), lat: num(val('fLat')), lon: num(val('fLon')) };
   if (rec.lat == null) { delete rec.lat; delete rec.lon; }
-  if (id) Object.assign(S.fills.find(x => x.id === id), rec); else S.fills.push({ id: uid(), veh: veh().id, ...rec });
+  const pays = finalPays();
+  if (pays.length) { rec.pays = pays; S.settings.lastPm = pays[0].pm; }
+  if (id) { const f = S.fills.find(x => x.id === id); applyPays(f.pays, -1); if (!pays.length) delete f.pays; Object.assign(f, rec); }
+  else S.fills.push({ id: uid(), veh: veh().id, ...rec });
+  applyPays(pays, 1);
   save(); closeSheet(); render();
   const e = econ(fillsV()); const me = id || S.fills[S.fills.length - 1].id;
   if (e.get(me)) toast(`${fmt(e.get(me).kmpl, 1)} km/L since last full tank`);
@@ -537,6 +698,7 @@ function editCost(id) {
     <div class="two"><div><label>Amount (${esc(S.settings.currency)})</label><input inputmode="decimal" id="cAmt" value="${esc(c.amount)}"></div>
     <div><label>Date</label><input type="date" id="cDate" value="${esc(c.date)}"></div></div>
     <label>Odometer (km, optional)</label><input inputmode="numeric" id="cOdo" value="${esc(c.odo || '')}">
+    <label>Paid with</label><select id="cPm">${pmOptions(c.pays ? c.pays[0].pm : id ? '' : (S.settings.lastCostPm || 'cash'))}</select>
     <label>Note</label><input id="cNote" value="${esc(c.note)}">
     ${id ? '' : `<label class="chk"><input type="checkbox" id="cRem"> Also remind me next time</label>
     <div id="cRemBox" style="display:none" class="two"><div><label>In months</label><input inputmode="numeric" id="cRm" placeholder="e.g. 6"></div><div><label>Or in km</label><input inputmode="numeric" id="cRk" placeholder="e.g. 5000"></div></div>`}
@@ -546,7 +708,10 @@ function editCost(id) {
 function saveCost(id) {
   const amount = num(val('cAmt')); if (amount == null) return toast('Enter an amount');
   const rec = { date: val('cDate') || today(), cat: val('cCat'), title: val('cTitle'), amount, odo: num(val('cOdo')), note: val('cNote') };
-  if (id) Object.assign(S.costs.find(x => x.id === id), rec); else S.costs.push({ id: uid(), veh: veh().id, ...rec });
+  const pm = val('cPm'); if (pm) { rec.pays = [{ pm, amount, charged: amount }]; S.settings.lastCostPm = pm; }
+  if (id) { const c = S.costs.find(x => x.id === id); applyPays(c.pays, -1); if (!pm) delete c.pays; Object.assign(c, rec); }
+  else S.costs.push({ id: uid(), veh: veh().id, ...rec });
+  applyPays(rec.pays, 1);
   if (!id && chk('cRem')) {
     const m = num(val('cRm')), k = num(val('cRk'));
     if (m || k) {
@@ -574,7 +739,9 @@ function saveRem(id) {
   save(); closeSheet(); render();
 }
 function doneRem(id) {
-  const r = S.reminders.find(x => x.id === id); r.done = true;
+  const r = S.reminders.find(x => x.id === id);
+  if (r.pm && pmById(r.pm)) { closeSheet(); editPm(r.pm); toast('Enter the new available balance and save'); return; }
+  r.done = true;
   if (r.everyMonths || r.everyKm) {
     const d = new Date(); if (r.everyMonths) d.setMonth(d.getMonth() + r.everyMonths);
     S.reminders.push({ ...r, id: uid(), done: false, dueDate: r.everyMonths ? d.toISOString().slice(0, 10) : '', dueOdo: r.everyKm ? currentOdo() + r.everyKm : null });
@@ -873,7 +1040,7 @@ async function importTimeline() {
 function csvOut(rows) { return rows.map(r => r.map(x => { x = x == null ? '' : String(x); return /[",\n]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x; }).join(',')).join('\n'); }
 function exportCsv(kind) {
   let rows;
-  if (kind === 'fills') { const e = econ(fillsV()); rows = [['date', 'odometer_km', 'litres', 'total', 'price_per_litre', 'full', 'km_per_litre', 'station', 'note'], ...fillsV().map(f => [f.date, f.odo, f.litres, f.total, f.total && f.litres ? (f.total / f.litres).toFixed(2) : '', f.full ? 1 : 0, e.get(f.id) ? e.get(f.id).kmpl.toFixed(2) : '', f.station, f.note])]; }
+  if (kind === 'fills') { const e = econ(fillsV()); rows = [['date', 'odometer_km', 'litres', 'total', 'price_per_litre', 'full', 'km_per_litre', 'station', 'paid_with', 'note'], ...fillsV().map(f => [f.date, f.odo, f.litres, f.total, f.total && f.litres ? (f.total / f.litres).toFixed(2) : '', f.full ? 1 : 0, e.get(f.id) ? e.get(f.id).kmpl.toFixed(2) : '', f.station, (f.pays || []).map(p => (pmById(p.pm)?.name || '') + ' ' + p.amount).join(' + '), f.note])]; }
   else if (kind === 'costs') rows = [['date', 'category', 'title', 'amount', 'odometer_km', 'note'], ...costsV().map(c => [c.date, c.cat, c.title, c.amount, c.odo, c.note])];
   else rows = [['start', 'end', 'name', 'distance_km', 'duration_min', 'moving_min', 'top_kmh'], ...tripsV().map(t => [new Date(t.start).toISOString(), new Date(t.end).toISOString(), t.name, (t.dist / 1000).toFixed(2), Math.round(t.dur / 6e4), Math.round((t.moving || 0) / 6e4), Math.round(t.max)])];
   download(new Blob([csvOut(rows)], { type: 'text/csv' }), `drivelog-${kind}-${today()}.csv`);
@@ -890,9 +1057,15 @@ const ACT = {
   sub: el => { SUB[el.dataset.k] = el.dataset.v; render(); },
   close: closeSheet,
   editFill: el => editFill(el.dataset.id), saveFill: el => saveFill(el.dataset.id),
-  delFill: el => { if (confirm('Delete this fill-up?')) { S.fills = S.fills.filter(x => x.id !== el.dataset.id); save(); closeSheet(); render(); } },
+  delFill: el => { if (confirm('Delete this fill-up? Any card balance it used is added back.')) { const f = S.fills.find(x => x.id === el.dataset.id); applyPays(f && f.pays, -1); S.fills = S.fills.filter(x => x.id !== el.dataset.id); save(); closeSheet(); render(); } },
+  addPay: () => { PAY.push({ pm: nextPm(), amount: 0 }); renderPays(); syncPay(); },
+  rmPay: el => { PAY.splice(+el.dataset.i, 1); renderPays(); syncPay(); },
+  splitRest: el => { const i = +el.dataset.i, m = pmById(PAY[i].pm), av = availBefore(m.id); PAY[i].amount = Math.max(0, Math.floor(av / (1 + (m.sur || 0) / 100))); if (i === PAY.length - 1) PAY.push({ pm: nextPm(), amount: 0 }); renderPays(); syncPay(); },
+  editPm: el => editPm(el.dataset.id), savePm: el => savePm(el.dataset.id),
+  presetIoc: () => editPm(null, { name: 'DFCC Lanka IOC Mastercard', type: 'card', limit: 50000, cb: 3, cap: 1500, sur: 1, brands: 'IOC', cbOther: 1, fuel: true, remind: true }),
+  delPm: el => { if (!confirm('Delete this payment method? Past fill-ups keep their amounts.')) return; S.pms = S.pms.filter(m => m.id !== el.dataset.id); S.reminders = S.reminders.filter(r => r.pm !== el.dataset.id); save(); closeSheet(); render(); },
   editCost: el => editCost(el.dataset.id), saveCost: el => saveCost(el.dataset.id),
-  delCost: el => { if (confirm('Delete this cost?')) { S.costs = S.costs.filter(x => x.id !== el.dataset.id); save(); closeSheet(); render(); } },
+  delCost: el => { if (confirm('Delete this cost?')) { const c = S.costs.find(x => x.id === el.dataset.id); applyPays(c && c.pays, -1); S.costs = S.costs.filter(x => x.id !== el.dataset.id); save(); closeSheet(); render(); } },
   editRem: el => editRem(el.dataset.id), saveRem: el => saveRem(el.dataset.id), doneRem: el => doneRem(el.dataset.id),
   icsRem: el => icsFor(S.reminders.find(x => x.id === el.dataset.id)),
   delRem: el => { S.reminders = S.reminders.filter(x => x.id !== el.dataset.id); save(); closeSheet(); render(); },
@@ -942,9 +1115,9 @@ matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { i
 $('#vehSel').addEventListener('change', e => { S.activeVeh = e.target.value; save(); render(); });
 
 // ---------- boot ----------
-const VERSION = '1.11';
+const VERSION = '1.12';
 (async () => {
-  try { const s = await DB.get('state'); if (s) S = { ...DEFAULT(), ...s, settings: { ...DEFAULT().settings, ...(s.settings || {}) } }; } catch (e) { toast('Storage error: ' + e.message); }
+  try { const s = await DB.get('state'); if (s) S = { ...DEFAULT(), ...s, pms: s.pms || DEFAULT().pms, settings: { ...DEFAULT().settings, ...(s.settings || {}) } }; } catch (e) { toast('Storage error: ' + e.message); }
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { }
   render();
   const pending = await DB.get('recTrip');
