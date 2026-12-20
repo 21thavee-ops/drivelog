@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
 <meta name="apple-mobile-web-app-title" content="Drivelog">
 <meta name="theme-color" content="#0f1115">
 <title>Drivelog</title>
@@ -23,6 +23,7 @@
 html,body{margin:0;background:var(--bg);color:var(--text);font:16px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,sans-serif;height:100%;overflow:hidden;overscroll-behavior:none}
 /* app shell: no page scrolling and no position:fixed bars, which iOS 26 home-screen apps misplace */
 body{position:fixed;inset:0;display:flex;flex-direction:column}
+@media (display-mode: standalone){html,body{height:100vh}}
 #view{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;width:100%}
 header{flex:none;z-index:20;background:var(--bg);padding:calc(var(--safe-t) + 10px) 16px 10px;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--line)}
 header h1{font-size:22px;margin:0;flex:1}
